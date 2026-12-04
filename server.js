@@ -11,6 +11,7 @@ const crypto = require("crypto");
 // function is killed. Prefer IPv4 for every lookup, same as the Mongo client.
 if (typeof dns.setDefaultResultOrder === "function") dns.setDefaultResultOrder("ipv4first");
 const retailerRecords = require("./scripts/retailer-records.js");
+const security = require("./scripts/security.js");
 
 const PORT = process.env.PORT || 3000;
 const SERVERLESS = !!process.env.VERCEL;
@@ -929,9 +930,21 @@ app.use((req, res, next) => {
   res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
   res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
   res.setHeader("Content-Security-Policy", "frame-ancestors 'self'; object-src 'none'; base-uri 'self'");
+  res.setHeader("Cross-Origin-Opener-Policy", "same-origin-allow-popups");
+  res.setHeader("X-Permitted-Cross-Domain-Policies", "none");
   if (req.secure || String(req.headers["x-forwarded-proto"] || "") === "https") {
     res.setHeader("Strict-Transport-Security", "max-age=15552000; includeSubDomains");
   }
+  next();
+});
+
+// Server code, notes and private data files are never sent as web pages.
+const BLOCKED_FILE_RE = /(^|\/)(server\.js|package(-lock)?\.json|\.env[^/]*|\.git(\/|$)|node_modules\/|__pycache__\/|[^/]*\.(md|bat|py|pyc|zip|log)$|data\/customer-orders\.json$|data\/users-auth\.json$)/i;
+app.use((req, res, next) => {
+  let p = "";
+  try { p = decodeURIComponent(String(req.path || "")); } catch (error) { res.status(400).end(); return; }
+  if (p.indexOf("\0") >= 0 || /(^|[\\/])\.\.([\\/]|$)/.test(p)) { res.status(400).end(); return; }
+  if (!p.startsWith("/api/") && BLOCKED_FILE_RE.test(p)) { res.status(404).type("text/plain").send("Not found"); return; }
   next();
 });
 
@@ -942,6 +955,67 @@ app.use(express.json({
     if (String(req.originalUrl || "").startsWith("/api/paymongo/webhook")) req.rawBody = buf.toString("utf8");
   },
 }));
+
+// Every JSON body: no "__proto__" / "constructor" / "prototype" keys, no MongoDB "$" operators,
+// and not nested deeper than 40 levels.
+app.use("/api", (req, res, next) => {
+  if (req.body && typeof req.body === "object") {
+    const problem = security.cleanBody(req.body);
+    if (problem) { res.status(400).json({ ok: false, error: problem }); return; }
+  }
+  if (req.query && typeof req.query === "object") {
+    for (const k of Object.keys(req.query)) {
+      if (typeof req.query[k] !== "string" || req.query[k].length > 500) { res.status(400).json({ ok: false, error: "The address has a value that is not allowed." }); return; }
+    }
+  }
+  next();
+});
+
+// Rate limits per network address (per server instance). Generous for the shop's own pages,
+// tight for sign-in, sign-up, ordering and refunds.
+const LIMITS = {
+  api: security.rateLimiter(1500, 60 * 1000),
+  login: security.rateLimiter(30, 10 * 60 * 1000),
+  signup: security.rateLimiter(10, 60 * 60 * 1000),
+  order: security.rateLimiter(40, 10 * 60 * 1000),
+  refund: security.rateLimiter(10, 60 * 60 * 1000),
+  write: security.rateLimiter(900, 60 * 1000),
+};
+app.use("/api", (req, res, next) => {
+  if (req.method === "OPTIONS" || req.path === "/paymongo/webhook") return next();
+  const ip = clientIp(req);
+  const checks = [["api", ip]];
+  if (req.method === "POST") {
+    checks.push(["write", ip]);
+    if (req.path === "/login" || req.path === "/unlock-session") checks.push(["login", ip]);
+    if (req.path === "/accounts" && !requestToken(req)) checks.push(["signup", ip]);
+    if (req.path === "/customer-orders") checks.push(["order", ip]);
+    if (req.path === "/customer-refund") checks.push(["refund", ip]);
+  }
+  for (const [name, key] of checks) {
+    const wait = LIMITS[name](key);
+    if (wait) {
+      res.setHeader("Retry-After", String(wait));
+      res.status(429).json({ ok: false, error: "Too many requests. Please wait " + (wait > 90 ? Math.ceil(wait / 60) + " minute(s)" : wait + " seconds") + " and try again." });
+      return;
+    }
+  }
+  next();
+});
+
+// Server errors (500) are logged here; the browser only gets a plain message, never the
+// database or code details.
+app.use("/api", (req, res, next) => {
+  const json = res.json.bind(res);
+  res.json = (body) => {
+    if (res.statusCode === 500 && body && typeof body === "object" && body.error) {
+      Promise.resolve().then(() => logError({ source: "server", message: String(body.error).slice(0, 500), where: req.method + " " + req.path })).catch(() => {});
+      body = Object.assign({}, body, { error: "Something went wrong on the server. Please try again." });
+    }
+    return json(body);
+  };
+  next();
+});
 
 // Vercel runs this file as a serverless function: connect on demand instead of the
 // always-on maintainMongo() loop, and keep the shared-state cache fresh per request.
@@ -988,13 +1062,31 @@ app.use("/api", async (req, res, next) => {
   next();
 });
 
+// Cross-site access: only this site, the local development pages and ALLOWED_ORIGINS may call the
+// API from a browser. A save sent from any other website is refused.
 app.use("/api", (req, res, next) => {
   res.setHeader("Cache-Control", "no-store");
-  res.setHeader("Access-Control-Allow-Origin", "*");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type, X-Kreezby-Token");
-  res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+  res.setHeader("Vary", "Origin");
+  const origin = String(req.get("origin") || "");
+  const allowed = security.originAllowed(req, origin);
+  if (origin && allowed) {
+    res.setHeader("Access-Control-Allow-Origin", origin);
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type, X-Kreezby-Token, X-Kreezby-Otp");
+    res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+    res.setHeader("Access-Control-Expose-Headers", "X-Kreezby-Token-Refresh");
+    res.setHeader("Access-Control-Max-Age", "600");
+  }
   if (req.method === "OPTIONS") {
-    res.sendStatus(204);
+    res.sendStatus(allowed ? 204 : 403);
+    return;
+  }
+  if (!allowed && req.method !== "GET" && req.path !== "/paymongo/webhook") {
+    res.status(403).json({ ok: false, error: "Requests from other websites are not allowed." });
+    return;
+  }
+  if (req.method === "POST" && req.path !== "/paymongo/webhook" && !req.is("application/json") && Number(req.headers["content-length"] || 0) > 0) {
+    // sendBeacon (page closing) sends text/plain-free JSON blobs as application/json; anything else is refused.
+    res.status(415).json({ ok: false, error: "Send the request as JSON." });
     return;
   }
   next();
@@ -1079,37 +1171,289 @@ function restoreSecrets(key, incoming, writer) {
   }
 }
 
+const ORDER_LIST_KEYS = new Set(["kreezbyOrders", "kreezbyCustomerReceipts", "kreezbyOwnerReceipts"]);
+
 function itemsForReader(req, items) {
   const token = requestToken(req);
   const out = {};
+  const internal = security.isInternal(token);
+  const ids = token && !internal ? ownerIds(req) : null;
   Object.keys(items || {}).forEach((key) => {
     const value = items[key];
     if (!token) { if (!GUEST_HIDDEN_RE.test(key)) out[key] = value; return; }
-    out[key] = token.bucket === "admins" ? value : stripSecrets(key, value, token);
+    if (!security.canRead(key, token)) return;
+    let text = token.bucket === "admins" ? value : stripSecrets(key, value, token);
+    // Customers see only their own orders and receipts; retailers see none.
+    if (!internal && ORDER_LIST_KEYS.has(key) && typeof text === "string") {
+      text = security.filterOrderListForReader(key, text, token, ids, cache.kreezbyOrders);
+    }
+    out[key] = text;
   });
   return out;
 }
 
-app.use("/api", (req, res, next) => {
+// ---- Guards for saves from the browser (/api/state and the order routes) -----------------------
+const paidChecks = new Map();
+/** true when PayMongo confirms the order's payment intent succeeded for (about) the order total. */
+async function paymentConfirmed(order) {
+  const id = String((order && order.paymongo && order.paymongo.paymentIntentId) || "");
+  if (!/^pi_[A-Za-z0-9]+$/.test(id) || !/^sk_(test|live)_/.test(paymongoSecret())) return false;
+  const hit = paidChecks.get(id);
+  let info = hit && Date.now() - hit.at < 5 * 60 * 1000 ? hit : null;
+  if (!info) {
+    try {
+      const intent = await paymongoRequest("GET", "/v1/payment_intents/" + id);
+      const a = (intent && intent.data && intent.data.attributes) || {};
+      info = { at: Date.now(), status: String(a.status || ""), amount: Number(a.amount) / 100 };
+      if (info.status === "succeeded") paidChecks.set(id, info);
+    } catch (error) { return false; }
+  }
+  const total = security.orderTotal(order);
+  return info.status === "succeeded" && (!Number.isFinite(total) || info.amount >= total - 0.01);
+}
+
+/** Admins and staff sign-in names (kreezbyAuthCredentials keys staff may not change). */
+function internalCredentialKeys() {
+  const keys = new Set();
+  try {
+    const users = JSON.parse(cache.kreezby_maintenance_users || "{}") || {};
+    ["admins", "staff"].forEach((b) => (Array.isArray(users[b]) ? users[b] : []).forEach((r) => {
+      [r && r.id, r && r.user_id, r && r.username, r && r.email, r && r.name].forEach((v) => { const k = security.squash(v); if (k) keys.add(k); });
+    }));
+  } catch (error) { /* none */ }
+  return keys;
+}
+
+/** When an admin changes someone's password or turns an account off, that person's sessions end. */
+async function endSessionsForChangedAccounts(oldText, newText) {
+  let before, after;
+  try { before = JSON.parse(oldText || "{}") || {}; after = JSON.parse(newText || "{}") || {}; } catch (error) { return; }
+  const now = new Date(Date.now() - 1000);
+  for (const bucket of Object.keys(ACCOUNT_COLLECTIONS)) {
+    const was = Array.isArray(before[bucket]) ? before[bucket] : [];
+    const rows = Array.isArray(after[bucket]) ? after[bucket] : [];
+    for (const row of rows) {
+      const id = String((row && (row.id || row.user_id)) || "");
+      if (!id) continue;
+      const old = was.find((r) => r && String(r.id || r.user_id || "") === id);
+      if (!old) continue;
+      const changed = ["password", "temporaryPassword"].some((f) => row[f] !== undefined && row[f] !== old[f]) || (row.active === false && old.active !== false);
+      if (!changed) continue;
+      try {
+        await client.db(DB_NAME).collection(ACCOUNT_COLLECTIONS[bucket]).updateOne({ _id: id }, { $set: { sessionsValidAfter: now } });
+        forgetSessions(bucket, id);
+      } catch (error) { /* best effort */ }
+    }
+  }
+}
+
+/**
+ * Applies the write rules to one /api/state save. Changes items in place; returns refused keys.
+ *  - head admin only: permission records; head admin, admin, staff only: shop records.
+ *  - customers, retailers, guests: their text is cleaned of script/HTML injection.
+ *  - account list and sign-in list: non-admins change only their own row.
+ *  - order and receipt lists: customers change only their own orders; retailers and guests none.
+ */
+async function guardStateWrite(req, items) {
+  const writer = requestToken(req);
+  const refused = [];
+  const internal = security.isInternal(writer);
+  const keys = Object.keys(items);
+  // Orders before receipts: a new order and its receipt can come in the same save.
+  keys.sort((a, b) => (a === "kreezbyOrders" ? -1 : b === "kreezbyOrders" ? 1 : 0));
+  for (const key of keys) {
+    let value = items[key];
+    if (security.writeRule(key, writer) !== "ok") { refused.push(key); delete items[key]; continue; }
+    if (value == null) {
+      // Deleting a whole shared record: shop accounts only (guests may clear their own presence).
+      if (!internal && !/^kreezbyPresence_/.test(key)) { refused.push(key); delete items[key]; }
+      continue;
+    }
+    if (typeof value !== "string") { refused.push(key); delete items[key]; continue; }
+    if (!internal) value = security.cleanJsonText(value);
+    if (writer && writer.bucket !== "admins" && key === "kreezby_maintenance_users") {
+      value = security.mergeUsers(cache[key], value, writer, ownerIds(req)).text;
+    } else if (writer && writer.bucket === "admins" && key === "kreezby_maintenance_users") {
+      if (!writer.head) value = keepHeadAdminRows(cache[key], value);
+      await endSessionsForChangedAccounts(cache[key], value);
+    }
+    if (key === "kreezbyAuthCredentials" && writer && writer.bucket !== "admins") {
+      if (writer.bucket === "staff") {
+        const blocked = internalCredentialKeys();
+        security.credentialKeysFor(req.__kzAccount, writer).forEach((k) => blocked.delete(k));
+        let incoming = {};
+        try { incoming = JSON.parse(value) || {}; } catch (e) { incoming = {}; }
+        let stored = {};
+        try { stored = JSON.parse(cache[key] || "{}") || {}; } catch (e) { stored = {}; }
+        Object.keys(incoming).forEach((k) => { if (blocked.has(security.squash(k))) { if (stored[k]) incoming[k] = stored[k]; else delete incoming[k]; } });
+        Object.keys(stored).forEach((k) => { if (blocked.has(security.squash(k)) && !incoming[k]) incoming[k] = stored[k]; });
+        value = JSON.stringify(incoming);
+      } else {
+        value = security.mergeCredentials(cache[key], value, security.credentialKeysFor(req.__kzAccount, writer));
+      }
+    }
+    if (ORDER_LIST_KEYS.has(key) && !internal) {
+      if (!writer || writer.bucket !== "customers") { refused.push(key); delete items[key]; continue; }
+      const ids = ownerIds(req);
+      if (key === "kreezbyOrders") {
+        const merged = await security.mergeCustomerOrders(cache[key], value, ids, String(writer.id),
+          (order) => security.checkOrderPrices(order, cache.kreezby_data_dictionary_v1), (order) => paymentConfirmed(order));
+        if (merged.dropped.length) writeSecurityLog(writer, "order_change_refused", req, { orders: merged.dropped.slice(0, 10) }).catch(() => {});
+        value = merged.text;
+      } else {
+        value = security.mergeOwnReceipts(cache[key], value, security.ownOrderNumbers(items.kreezbyOrders || cache.kreezbyOrders, ids));
+      }
+    }
+    // Guest forms: entries can be added, never removed or rewritten.
+    if (!writer && (key === "kreezby-partner-inquiries-v1" || key === "kreezby_login_history")) {
+      value = appendOnly(cache[key], value, key === "kreezby_login_history" ? 200 : 500);
+    }
+    items[key] = value;
+  }
+  return refused;
+}
+
+// The head admin's own account row can only be changed by the head admin.
+function isHeadRow(row) {
+  if (!row) return false;
+  const ids = [row.id, row.user_id, row.username].map((v) => String(v == null ? "" : v).toLowerCase());
+  return ids.some((v) => v === "admin-owner" || v === "marcela_admin") || String(row.accountType || "") === "Head Administrator" || String(row.role || "").toLowerCase() === "owner";
+}
+function keepHeadAdminRows(storedText, incomingText) {
+  let stored, incoming;
+  try { stored = JSON.parse(storedText || "{}") || {}; incoming = JSON.parse(incomingText || "{}") || {}; } catch (e) { return storedText; }
+  const was = Array.isArray(stored.admins) ? stored.admins : [];
+  const heads = was.filter(isHeadRow);
+  if (!heads.length && !Array.isArray(incoming.admins)) return incomingText;
+  const rows = (Array.isArray(incoming.admins) ? incoming.admins : []).filter((r) => !isHeadRow(r) && !heads.some((h) => String(h.id || h.user_id) === String((r && (r.id || r.user_id)) || "")));
+  incoming.admins = heads.concat(rows);
+  return JSON.stringify(incoming);
+}
+
+function appendOnly(storedText, incomingText, max) {
+  let stored, incoming;
+  try { stored = JSON.parse(storedText || "[]"); } catch (e) { stored = []; }
+  try { incoming = JSON.parse(incomingText || "[]"); } catch (e) { return storedText || "[]"; }
+  if (!Array.isArray(stored)) stored = [];
+  if (!Array.isArray(incoming)) return JSON.stringify(stored);
+  const seen = new Set(stored.map((r) => JSON.stringify(r)));
+  const ids = new Set(stored.map((r) => r && r.id).filter(Boolean));
+  const added = incoming.filter((r) => r && typeof r === "object" && !seen.has(JSON.stringify(r)) && !(r.id && ids.has(r.id)));
+  return JSON.stringify(added.concat(stored).slice(0, max));
+}
+
+// ---- Sessions ------------------------------------------------------------------------------
+// A signed token alone is not enough: every 30 seconds (per server instance) the session is
+// checked against the account. It stops working when the account is deactivated or deleted,
+// when the person signs out (revoked_sessions), or when the password was changed after the
+// session started (sessionsValidAfter). Active sessions get a fresh token now and then
+// (X-Kreezby-Token-Refresh), so the idle time limit counts from the last use.
+const SESSION_CHECK_MS = 30 * 1000;
+const sessionChecks = new Map();
+function sessionCacheKey(token) { return token.bucket + ":" + token.id + ":" + token.sid; }
+function forgetSessions(bucket, id) {
+  const prefix = bucket + ":" + id + ":";
+  for (const key of sessionChecks.keys()) if (key.indexOf(prefix) === 0) sessionChecks.delete(key);
+}
+async function findAccountById(bucket, id) {
+  const name = ACCOUNT_COLLECTIONS[bucket];
+  if (!name) return null;
+  const col = client.db(DB_NAME).collection(name);
+  const projection = { projection: { password: 0, password_hash: 0, temporaryPassword: 0 } };
+  let doc = await col.findOne({ _id: String(id) }, projection);
+  if (!doc && /^[a-f0-9]{24}$/i.test(String(id))) {
+    try { doc = await col.findOne({ _id: new (require("mongodb").ObjectId)(String(id)) }, projection); } catch (e) { doc = null; }
+  }
+  return doc;
+}
+async function sessionState(token) {
+  const key = sessionCacheKey(token);
+  const hit = sessionChecks.get(key);
+  if (hit && Date.now() - hit.at < SESSION_CHECK_MS) return hit;
+  if (!mongoReady || !client) return { ok: true, account: null, at: 0 };
+  let out;
+  try {
+    const [account, revoked] = await Promise.all([
+      findAccountById(token.bucket, token.id),
+      client.db(DB_NAME).collection("revoked_sessions").findOne({ _id: String(token.sid) }, { projection: { _id: 1 } }),
+    ]);
+    const validAfter = account && account.sessionsValidAfter ? new Date(account.sessionsValidAfter).getTime() : 0;
+    if (revoked) out = { ok: false, reason: "signed_out" };
+    else if (!account) out = { ok: false, reason: "account_not_found" };
+    else if (account.active === false) out = { ok: false, reason: "deactivated" };
+    else if (validAfter && Number(token.iat) < validAfter) out = { ok: false, reason: "password_changed" };
+    else out = { ok: true, account };
+  } catch (error) {
+    return { ok: true, account: null, at: 0 }; // database hiccup: the route's own checks still apply
+  }
+  out.at = Date.now();
+  sessionChecks.set(key, out);
+  if (sessionChecks.size > 5000) {
+    for (const [k, v] of sessionChecks) if (Date.now() - v.at > SESSION_CHECK_MS) sessionChecks.delete(k);
+  }
+  return out;
+}
+const SESSION_ENDED_TEXT = {
+  signed_out: "Your session has expired (you signed out). Please log in again.",
+  account_not_found: "Your session has expired: this account no longer exists.",
+  deactivated: "Your session has expired: this account is deactivated.",
+  password_changed: "Your session has expired because the password was changed. Please log in again.",
+};
+
+// The signed-in account's ids (for "own orders / own row" checks).
+function ownerIds(req) {
+  return security.ownerIdsFromAccount(requestToken(req), req.__kzAccount);
+}
+
+// ---- Access rules per route ------------------------------------------------------------------
+app.use("/api", async (req, res, next) => {
   const token = requestToken(req);
-  if (req.__kzTokenSent && !token && !/^\/(login|health|paymongo\/webhook)/.test(req.path)) {
+  const open = /^\/(login|logout|health|paymongo\/webhook)(\/|$)/.test(req.path);
+  if (req.__kzTokenSent && !token && !open) {
     res.status(401).json({ ok: false, needLogin: true, error: "Your session has expired. Please log out and log in again." });
     return;
   }
+  if (token && !open) {
+    const state = await sessionState(token);
+    if (!state.ok) {
+      if (!state.logged) {
+        state.logged = true;
+        writeSecurityLog(token, "session_refused", req, { reason: state.reason }).catch(() => {});
+      }
+      req.__kzToken = null;
+      res.status(401).json({ ok: false, needLogin: true, error: SESSION_ENDED_TEXT[state.reason] || "Your session has expired. Please log in again." });
+      return;
+    }
+    req.__kzAccount = state.account;
+    const fresh = retailerRecords.refreshToken(token);
+    if (fresh) res.setHeader("X-Kreezby-Token-Refresh", fresh);
+  }
   const bucket = token ? token.bucket : "";
-  const staffOrAdmin = bucket === "admins" || bucket === "staff";
+  const internal = security.isInternal(token);
   const deny = (status, error) => res.status(status).json({ ok: false, needLogin: status === 401, error });
-  // Shop permissions: read by every page, changed only by admins.
-  if (req.path === "/permissions" && req.method === "POST" && bucket !== "admins") return deny(bucket ? 403 : 401, "Only admins can change permissions.");
-  // Sales records: signed-in accounts only.
-  if (/^\/records\//.test(req.path) && !token) return deny(401, "Please log in.");
+  const post = req.method === "POST";
+  // Shop permissions: read by every page, changed only by the head admin.
+  if (req.path === "/permissions" && post && !security.isHeadAdmin(token)) return deny(bucket ? 403 : 401, "Only the head admin can change permissions.");
+  // Sales records: head admin, admin and staff only.
+  if (/^\/records\//.test(req.path) && !internal) return deny(bucket ? 403 : 401, "Only head admin, admin and staff can see sales records.");
   // Account records: staff and admins see every account; anyone else only their own.
   if (req.path === "/accounts" && req.method === "GET" && !token) return deny(401, "Please log in.");
-  if (req.path === "/accounts" && req.method === "POST") {
+  if (req.path === "/accounts" && post) {
     const wanted = String((req.body && req.body.bucket) || "customers").trim();
     if (wanted !== "customers" && bucket !== "admins") return deny(bucket ? 403 : 401, "Only admins can create or change staff, admin and retailer accounts.");
   }
   if (req.path === "/customer-orders" && req.method === "GET" && !token) return deny(401, "Please log in.");
+  // Placing an order and asking for a refund: the customer's own account (or the shop).
+  if ((req.path === "/customer-orders" || req.path === "/customer-refund") && post && !(internal || bucket === "customers")) {
+    return deny(bucket ? 403 : 401, "Please log in to your customer account.");
+  }
+  // Taking a paid order out of stock is done by the shop's pages only.
+  if (req.path === "/stock/claim-order" && !internal) return deny(bucket ? 403 : 401, "Only head admin, admin and staff can update stock.");
+  // The AI outputs (they use the shop's OpenAI credits) are for the head admin.
+  if ((req.path === "/management-insight" || req.path === "/product-recommendation") && !security.isHeadAdmin(token)) {
+    return deny(bucket ? 403 : 401, "Management Insight and Production Recommendation are for the head admin only.");
+  }
+  if (req.path === "/route-sheets/delete" && !internal) return deny(bucket ? 403 : 401, "Only head admin, admin and staff can change route sheets.");
   next();
 });
 
@@ -1357,7 +1701,7 @@ app.post("/api/update-name", async (req, res) => {
     res.status(401).json({ ok: false, needLogin: true, error: "Please log out and log in again." });
     return;
   }
-  const name = String((req.body && req.body.name) || "").replace(/\s+/g, " ").trim();
+  const name = security.cleanText(String((req.body && req.body.name) || "")).replace(/[<>]/g, "").replace(/\s+/g, " ").trim();
   if (name.length < 2 || name.length > 80) return res.status(400).json({ ok: false, error: "Enter a name of 2 to 80 characters." });
   try {
     const db = client.db(DB_NAME);
@@ -1465,7 +1809,11 @@ app.post("/api/change-password", async (req, res) => {
     if (!valid) return res.status(403).json({ ok: false, error: "Your current password is incorrect." });
 
     const now = new Date();
-    await accounts.updateOne({ _id: doc._id }, { $set: { temporaryPassword: next, passwordChangedAt: now, updatedAt: now }, $unset: { password: "", password_hash: "" } });
+    // Sessions started before now stop working (other devices sign in again); this page gets a new token.
+    await accounts.updateOne({ _id: doc._id }, { $set: { temporaryPassword: next, passwordChangedAt: now, sessionsValidAfter: new Date(now.getTime() - 1000), updatedAt: now }, $unset: { password: "", password_hash: "" } });
+    forgetSessions(token.bucket, token.id);
+    res.setHeader("X-Kreezby-Token-Refresh", retailerRecords.issueToken(token.id, token.bucket, { sid: token.sid, abs: token.abs, head: token.head }));
+    await writeSecurityLog(token, "password_changed", req);
     // Keep the app's shared copies in step, so no old password keeps working anywhere.
     if (appRow) {
       appRow.temporaryPassword = next;
@@ -1589,6 +1937,24 @@ async function accountPasswordMatches(token, password) {
   }
   return { found: true, valid };
 }
+
+// Signing out ends the session on the server too: its token stops working everywhere at once.
+let revokedIndexReady = false;
+app.post("/api/logout", async (req, res) => {
+  const token = retailerRecords.readToken(req);
+  if (!token || !mongoReady) return res.json({ ok: true });
+  try {
+    const col = client.db(DB_NAME).collection("revoked_sessions");
+    if (!revokedIndexReady) {
+      revokedIndexReady = true;
+      col.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }).catch(() => { revokedIndexReady = false; });
+    }
+    await col.updateOne({ _id: String(token.sid) }, { $set: { accountId: String(token.id), bucket: token.bucket, at: new Date(), expiresAt: new Date(Number(token.abs) || Date.now() + 31 * 864e5) } }, { upsert: true });
+    sessionChecks.delete(sessionCacheKey(token));
+    await writeSecurityLog(token, String((req.body && req.body.reason) || "") === "lock" ? "logout_from_lock" : "logout", req);
+  } catch (error) { /* signing out on this device still works */ }
+  res.json({ ok: true });
+});
 
 app.post("/api/unlock-session", async (req, res) => {
   if (!databaseReady(res)) return;
@@ -1728,7 +2094,18 @@ app.post("/api/accounts", async (req, res) => {
         return;
       }
     }
-    const result = await upsertAccountRecord(bucket, req.body && req.body.account);
+    let account = req.body && req.body.account;
+    if (!token || token.bucket !== "admins") {
+      // Sign-up and "edit my profile": no role, account type or status from the browser.
+      account = security.cleanDeep(Object.assign({}, account || {}));
+      ["role", "accountType", "active", "permissions", "head", "isHeadAdmin", "sessionsValidAfter", "password_hash"].forEach((f) => delete account[f]);
+      if (token && token.bucket === "customers") {
+        const mine = req.__kzAccount;
+        account.id = String((mine && (mine.id || mine._id)) || token.id);
+        if (mine && mine.active === false) account.active = false;
+      }
+    }
+    const result = await upsertAccountRecord(bucket, account);
     res.status(result.status).json(result.body);
   } catch (error) {
     res.status(500).json({ ok: false, error: error.message });
@@ -1744,9 +2121,18 @@ const loginFailures = new Map();
 const LOGIN_MAX_FAILS = 5;
 const LOGIN_BLOCK_MS = 15 * 60 * 1000;
 function clientIp(req) {
-  return String((req.headers && req.headers["x-forwarded-for"]) || req.ip || "").split(",")[0].trim().slice(0, 64);
+  const h = req.headers || {};
+  // On Vercel the platform sets x-real-ip / x-forwarded-for itself; locally there is no proxy,
+  // so a forwarded-for header sent by the browser is not trusted.
+  const raw = SERVERLESS ? (h["x-real-ip"] || String(h["x-forwarded-for"] || "").split(",")[0]) : (req.socket && req.socket.remoteAddress) || req.ip;
+  return String(raw || "unknown").trim().slice(0, 64);
 }
 function loginFailureKey(req, identity) { return clientIp(req) + "|" + identity; }
+function wrongLoginText(left) {
+  return left > 0
+    ? "Wrong username/email or password. " + left + " " + (left === 1 ? "try" : "tries") + " left before this sign-in is paused for 15 minutes."
+    : "Wrong username/email or password. This sign-in is paused for 15 minutes.";
+}
 function loginBlockedFor(req, identity) {
   const row = loginFailures.get(loginFailureKey(req, identity));
   if (!row || !row.until) return 0;
@@ -1808,10 +2194,6 @@ app.post("/api/login", async (req, res) => {
         docs.find((row) => shortcutId && (String(row._id) === shortcutId || String(row.id) === shortcutId)) ||
         docs.find((row) => fields(row).some((field) => field != null && squash(field) && squash(field) === squashed));
       if (!doc) continue;
-      if (doc.active === false) {
-        res.status(403).json({ ok: false, error: "This account is deactivated." });
-        return;
-      }
       let valid = false;
       const appRow = (Array.isArray(appUsers[bucket]) ? appUsers[bucket] : []).find((row) =>
         row && [row.id, row.user_id, row.username, row.email].some((v) => v != null && String(v) !== "" &&
@@ -1836,7 +2218,13 @@ app.post("/api/login", async (req, res) => {
       if (!valid) {
         const left = noteLoginFailure(req, identity);
         await writeSecurityLog({ id: String(doc._id), bucket }, left > 0 ? "login_failed" : "login_paused", req);
-        res.status(401).json({ ok: false, error: left > 0 ? "Invalid password. " + left + " " + (left === 1 ? "try" : "tries") + " left before this sign-in is paused for 15 minutes." : "Invalid password." });
+        res.status(401).json({ ok: false, error: wrongLoginText(left) });
+        return;
+      }
+      // Only someone who knows the password learns that the account is deactivated.
+      if (doc.active === false) {
+        await writeSecurityLog({ id: String(doc._id), bucket }, "login_deactivated", req);
+        res.status(403).json({ ok: false, error: "This account is deactivated." });
         return;
       }
       loginFailures.delete(loginFailureKey(req, identity));
@@ -1851,11 +2239,15 @@ app.post("/api/login", async (req, res) => {
         account: { ...publicAccount(doc), accountType },
         bucket,
         // Proves who signed in; pages send it back to read their own records.
-        token: retailerRecords.issueToken(String(doc._id), bucket),
+        token: retailerRecords.issueToken(String(doc._id), bucket, { head: bucket === "admins" && isHead }),
+        sessionPolicy: retailerRecords.SESSION_POLICY[bucket],
       });
+      await writeSecurityLog({ id: String(doc._id), bucket }, "login", req);
       return;
     }
-    res.status(404).json({ ok: false, error: "Account not found." });
+    // Same answer as a wrong password, so the sign-in page does not reveal which accounts exist.
+    const left = noteLoginFailure(req, identity);
+    res.status(401).json({ ok: false, error: wrongLoginText(left) });
   } catch (error) {
     res.status(500).json({ ok: false, error: error.message });
   }
@@ -1915,10 +2307,36 @@ app.post("/api/customer-orders", async (req, res) => {
     // a moment ago is never written over.
     const fresh = await collection().find({ _id: { $in: ["kreezbyOrders", "kreezbyCustomerReceipts", "kreezbyOwnerReceipts"] } }).toArray();
     fresh.forEach((doc) => { if (typeof doc.value === "string") cache[doc._id] = doc.value; });
-    const items = { kreezbyOrders: mergeByField(cache.kreezbyOrders, order, "orderNumber") };
-    if (receipt && typeof receipt === "object" && receipt.receiptNumber) {
-      items.kreezbyCustomerReceipts = mergeByField(cache.kreezbyCustomerReceipts, receipt, "receiptNumber");
-      items.kreezbyOwnerReceipts = mergeByField(cache.kreezbyOwnerReceipts, receipt, "receiptNumber");
+    const token = requestToken(req);
+    let items;
+    if (security.isInternal(token)) {
+      items = { kreezbyOrders: mergeByField(cache.kreezbyOrders, order, "orderNumber") };
+      if (receipt && typeof receipt === "object" && receipt.receiptNumber) {
+        items.kreezbyCustomerReceipts = mergeByField(cache.kreezbyCustomerReceipts, receipt, "receiptNumber");
+        items.kreezbyOwnerReceipts = mergeByField(cache.kreezbyOwnerReceipts, receipt, "receiptNumber");
+      }
+    } else {
+      // A customer: their own order only, at the shop's prices; "paid" only when PayMongo confirms it.
+      const ids = ownerIds(req);
+      const cleanOrder = security.cleanDeep(order);
+      const merged = await security.mergeCustomerOrders(cache.kreezbyOrders, JSON.stringify([cleanOrder]), ids, String(token.id),
+        (o) => security.checkOrderPrices(o, cache.kreezby_data_dictionary_v1), (o) => paymentConfirmed(o));
+      const number = customerOrderId(order);
+      const refusedOrder = merged.dropped.find((d) => d === number || (d.indexOf(number + ":") === 0 && d !== number + ":paid"));
+      if (refusedOrder) {
+        await writeSecurityLog(token, "order_refused", req, { order: refusedOrder });
+        res.status(refusedOrder === number ? 403 : 400).json({ ok: false, error: refusedOrder === number ? "This order belongs to another account." : "The prices in your cart are out of date. Please refresh the menu and try again." });
+        return;
+      }
+      items = { kreezbyOrders: merged.text };
+      const finalOrder = (JSON.parse(merged.text) || []).find((o) => o && String(o.orderNumber) === number);
+      if (finalOrder) Object.keys(order).forEach((k) => delete order[k]), Object.assign(order, finalOrder);
+      if (receipt && typeof receipt === "object" && receipt.receiptNumber && String(receipt.orderNumber || number) === number) {
+        const cleanReceipt = Object.assign(security.cleanDeep(receipt), { orderNumber: number });
+        const own = new Set([number]);
+        items.kreezbyCustomerReceipts = security.mergeOwnReceipts(cache.kreezbyCustomerReceipts, JSON.stringify([cleanReceipt]), own);
+        items.kreezbyOwnerReceipts = security.mergeOwnReceipts(cache.kreezbyOwnerReceipts, JSON.stringify([cleanReceipt]), own);
+      }
     }
     const now = new Date();
     const ops = Object.entries(items).map(([key, value]) => {
@@ -1943,7 +2361,7 @@ app.post("/api/customer-refund", async (req, res) => {
   if (!databaseReady(res)) return;
   try {
     const orderNumber = String((req.body && req.body.orderNumber) || "").trim();
-    const reason = String((req.body && req.body.reason) || "").trim().slice(0, 500);
+    const reason = security.cleanText(String((req.body && req.body.reason) || "")).trim().slice(0, 500);
     if (!orderNumber || !reason) {
       res.status(400).json({ ok: false, error: "Add the reason for the refund." });
       return;
@@ -1956,6 +2374,10 @@ app.post("/api/customer-refund", async (req, res) => {
     if (!Array.isArray(orders)) orders = [];
     const order = orders.find((o) => o && String(o.orderNumber || "") === orderNumber);
     if (!order) { res.status(404).json({ ok: false, error: "Order not found." }); return; }
+    if (!security.isInternal(requestToken(req)) && !ownerIds(req).has(String(order.customerId || ""))) {
+      res.status(404).json({ ok: false, error: "Order not found." });
+      return;
+    }
     if (String(order.status || "") !== "Completed") {
       res.status(400).json({ ok: false, error: "A refund can be requested once the order is delivered." });
       return;
@@ -2153,6 +2575,7 @@ app.post("/api/stock/claim-order", async (req, res) => {
   }
 });
 
+const refusedLogged = new Map();
 app.post("/api/state", async (req, res) => {
   if (!databaseReady(res)) return;
   try {
@@ -2165,10 +2588,19 @@ app.post("/api/state", async (req, res) => {
     const writer = requestToken(req);
     const refused = [];
     Object.keys(items).forEach((key) => {
+      if (!isSharedKey(key)) { delete items[key]; return; }
       if (!writer && !GUEST_WRITABLE_RE.test(key)) { refused.push(key); delete items[key]; return; }
       if (typeof items[key] === "string" && (!writer || writer.bucket !== "admins")) items[key] = restoreSecrets(key, items[key], writer);
     });
-    if (refused.length) await writeSecurityLog(null, "guest_write_refused", req, { keys: refused.slice(0, 20) });
+    refused.push(...(await guardStateWrite(req, items)));
+    if (refused.length) {
+      const logKey = (writer ? writer.bucket + ":" + writer.id : clientIp(req)) + "|" + refused.slice().sort().join(",");
+      if (!(Date.now() - (refusedLogged.get(logKey) || 0) < 10 * 60 * 1000)) {
+        refusedLogged.set(logKey, Date.now());
+        if (refusedLogged.size > 2000) refusedLogged.clear();
+        await writeSecurityLog(writer, writer ? "write_refused" : "guest_write_refused", req, { keys: refused.slice(0, 20) });
+      }
+    }
     const ops = [];
     const bases = req.body && req.body.bases && typeof req.body.bases === "object" ? req.body.bases : {};
     const stockKeys = [];

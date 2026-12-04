@@ -507,34 +507,80 @@
         var st = document.createElement('style');
         st.id = 'kz-stock-alarm-style';
         st.textContent = ''
-            + '#kz-stock-alarm{position:fixed;inset:0;z-index:2147482000;display:flex;align-items:center;justify-content:center;padding:18px;background:rgba(43,30,26,.55);font-family:inherit;}'
+            + '#kz-stock-alarm{position:fixed;inset:0;z-index:2147482000;display:flex;align-items:center;justify-content:center;padding:20px;background:rgba(43,30,26,.55);font-family:inherit;color:#3d2c2a;}'
             + '#kz-stock-alarm[hidden]{display:none!important;}'
-            + '#kz-stock-alarm .kza-card{width:min(560px,100%);max-height:calc(100vh - 36px);display:flex;flex-direction:column;background:#fff;border-radius:18px;box-shadow:0 24px 60px rgba(0,0,0,.35);overflow:hidden;border-top:6px solid #c62828;animation:kzaPop .25s ease-out;}'
-            + '@keyframes kzaPop{from{transform:scale(.94);opacity:0}to{transform:scale(1);opacity:1}}'
-            + '@keyframes kzaPulse{0%,100%{box-shadow:0 0 0 0 rgba(198,40,40,.45)}50%{box-shadow:0 0 0 12px rgba(198,40,40,0)}}'
-            + '#kz-stock-alarm .kza-head{display:flex;gap:14px;align-items:center;padding:20px 22px 12px;}'
-            + '#kz-stock-alarm .kza-icon{flex:0 0 48px;width:48px;height:48px;border-radius:50%;background:#c62828;color:#fff;display:grid;place-items:center;font-size:26px;font-weight:800;animation:kzaPulse 1.4s infinite;}'
-            + '#kz-stock-alarm h2{margin:0;font-size:20px;line-height:1.25;color:#3d2c2a;}'
-            + '#kz-stock-alarm .kza-sub{margin:3px 0 0;font-size:13px;color:#7d726c;line-height:1.45;}'
-            + '#kz-stock-alarm .kza-counts{display:flex;gap:8px;flex-wrap:wrap;padding:0 22px 12px;}'
-            + '#kz-stock-alarm .kza-count{padding:4px 10px;border-radius:999px;font-size:12px;font-weight:800;}'
-            + '#kz-stock-alarm .kza-typechip{background:#f5ede6;color:#5d4037;}'
-            + '#kz-stock-alarm .kza-list{list-style:none;margin:0;padding:0 22px;overflow:auto;flex:1 1 auto;}'
-            + '#kz-stock-alarm .kza-list li{display:flex;gap:10px;align-items:flex-start;padding:10px 0;border-top:1px solid #f1e9e3;font-size:13.5px;line-height:1.45;color:#3d2c2a;}'
-            + '#kz-stock-alarm .kza-tag{flex:0 0 auto;min-width:92px;text-align:center;padding:3px 8px;border-radius:999px;font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.03em;}'
-            + '#kz-stock-alarm .kza-type{display:block;font-size:11px;font-weight:800;letter-spacing:.03em;text-transform:uppercase;color:#8d6e63;margin-bottom:1px;}'
-            + '#kz-stock-alarm .kza-new{display:inline-block;margin-left:6px;padding:1px 6px;border-radius:6px;background:#3d2c2a;color:#fff;font-size:10px;font-weight:800;vertical-align:middle;}'
+            + '#kz-stock-alarm *{box-sizing:border-box;}'
+            + '#kz-stock-alarm .kza-card{width:min(720px,100%);max-height:calc(100vh - 40px);display:flex;flex-direction:column;background:#fff;border-radius:20px;box-shadow:0 24px 60px rgba(0,0,0,.35);overflow:hidden;animation:kzaPop .22s ease-out;}'
+            + '@keyframes kzaPop{from{transform:scale(.96);opacity:0}to{transform:scale(1);opacity:1}}'
+            + '@keyframes kzaPulse{0%,100%{box-shadow:0 0 0 0 rgba(198,40,40,.45)}50%{box-shadow:0 0 0 10px rgba(198,40,40,0)}}'
+            + '#kz-stock-alarm .kza-head{display:flex;gap:14px;align-items:center;padding:20px 24px 16px;background:linear-gradient(180deg,#fff5f3,#fff);border-bottom:1px solid #f3e6e1;}'
+            + '#kz-stock-alarm .kza-icon{flex:0 0 44px;width:44px;height:44px;border-radius:12px;background:#c62828;color:#fff;display:grid;place-items:center;animation:kzaPulse 1.6s infinite;}'
+            + '#kz-stock-alarm .kza-icon svg{width:24px;height:24px;}'
+            + '#kz-stock-alarm .kza-titles{flex:1 1 auto;min-width:0;}'
+            + '#kz-stock-alarm h2{margin:0;font-size:19px;line-height:1.25;font-weight:800;color:#3d2c2a;}'
+            + '#kz-stock-alarm .kza-sub{margin:4px 0 0;font-size:13px;color:#7d726c;line-height:1.45;}'
+            + '#kz-stock-alarm .kza-close{flex:0 0 36px;width:36px;height:36px;border:0;border-radius:10px;background:transparent;color:#8d6e63;font-size:22px;line-height:1;cursor:pointer;}'
+            + '#kz-stock-alarm .kza-close:hover{background:#f5ede6;}'
+            + '#kz-stock-alarm .kza-tiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;padding:16px 24px 6px;}'
+            + '#kz-stock-alarm .kza-tile{border-radius:14px;padding:10px 12px;border:1px solid transparent;display:flex;flex-direction:column;gap:2px;min-width:0;}'
+            + '#kz-stock-alarm .kza-tile b{font-size:22px;line-height:1.1;font-weight:800;}'
+            + '#kz-stock-alarm .kza-tile span{font-size:11.5px;font-weight:700;letter-spacing:.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}'
+            + '#kz-stock-alarm .kza-tile.t-expired{background:#ffebee;border-color:#f8c9cd;color:#b71c1c;}'
+            + '#kz-stock-alarm .kza-tile.t-out{background:#fdecea;border-color:#f3b7b1;color:#c62828;}'
+            + '#kz-stock-alarm .kza-tile.t-low{background:#fff3e0;border-color:#ffd8a8;color:#c25e00;}'
+            + '#kz-stock-alarm .kza-tile.t-near{background:#fff8e1;border-color:#f6df9a;color:#8a6d00;}'
+            + '#kz-stock-alarm .kza-tile.is-zero{background:#faf7f4;border-color:#efe7e0;color:#b3a69d;}'
+            + '#kz-stock-alarm .kza-body{overflow:auto;flex:1 1 auto;padding:6px 24px 14px;}'
+            + '#kz-stock-alarm .kza-group{margin-top:12px;}'
+            + '#kz-stock-alarm .kza-group h3{display:flex;align-items:center;gap:8px;margin:0 0 6px;font-size:12px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:#8d6e63;}'
+            + '#kz-stock-alarm .kza-group h3 em{font-style:normal;background:#f5ede6;color:#5d4037;border-radius:999px;padding:1px 8px;font-size:11px;letter-spacing:0;}'
+            + '#kz-stock-alarm .kza-rows{list-style:none;margin:0;padding:0;border:1px solid #f0e7e1;border-radius:14px;overflow:hidden;}'
+            + '#kz-stock-alarm .kza-row{display:grid;grid-template-columns:108px minmax(0,1fr) auto;gap:14px;align-items:center;padding:11px 14px;background:#fff;}'
+            + '#kz-stock-alarm .kza-row + .kza-row{border-top:1px solid #f3ece7;}'
+            + '#kz-stock-alarm .kza-row:nth-child(even){background:#fffcf9;}'
+            + '#kz-stock-alarm .kza-tag{justify-self:start;padding:4px 10px;border-radius:999px;font-size:10.5px;font-weight:800;text-transform:uppercase;letter-spacing:.04em;white-space:nowrap;}'
+            + '#kz-stock-alarm .kza-main{min-width:0;}'
+            + '#kz-stock-alarm .kza-name{display:flex;align-items:center;gap:6px;font-size:14px;font-weight:700;line-height:1.3;color:#3d2c2a;}'
+            + '#kz-stock-alarm .kza-name span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}'
+            + '#kz-stock-alarm .kza-detail{margin-top:2px;font-size:12.5px;line-height:1.4;color:#7d726c;}'
+            + '#kz-stock-alarm .kza-qty{text-align:right;white-space:nowrap;}'
+            + '#kz-stock-alarm .kza-qty b{display:block;font-size:15px;font-weight:800;color:#3d2c2a;}'
+            + '#kz-stock-alarm .kza-qty small{display:block;font-size:11.5px;color:#8d817a;}'
+            + '#kz-stock-alarm .kza-new{flex:0 0 auto;padding:1px 6px;border-radius:6px;background:#3d2c2a;color:#fff;font-size:9.5px;font-weight:800;letter-spacing:.04em;}'
             + '#kz-stock-alarm .is-expired{background:#ffebee;color:#c62828;}'
             + '#kz-stock-alarm .is-out{background:#c62828;color:#fff;}'
             + '#kz-stock-alarm .is-low{background:#fff3e0;color:#e65100;}'
             + '#kz-stock-alarm .is-near{background:#fff8e1;color:#8d6e00;}'
-            + '#kz-stock-alarm .kza-actions{display:flex;gap:10px;flex-wrap:wrap;justify-content:flex-end;padding:14px 22px 18px;border-top:1px solid #efe6df;background:#fffaf4;}'
-            + '#kz-stock-alarm .kza-actions button{height:42px;padding:0 16px;border-radius:10px;font:inherit;font-size:14px;font-weight:700;cursor:pointer;}'
+            + '#kz-stock-alarm .kza-actions{display:flex;gap:10px;align-items:center;padding:14px 24px 16px;border-top:1px solid #efe6df;background:#fffaf4;}'
+            + '#kz-stock-alarm .kza-actions button{height:42px;padding:0 18px;border-radius:11px;font:inherit;font-size:14px;font-weight:700;cursor:pointer;white-space:nowrap;}'
             + '#kz-stock-alarm .kza-later{border:1px solid #d7ccc8;background:#fff;color:#5d4037;}'
-            + '#kz-stock-alarm .kza-view{border:1px solid #3d2c2a;background:#fff;color:#3d2c2a;}'
-            + '#kz-stock-alarm .kza-ack{border:0;background:#c62828;color:#fff;}'
-            + '#kz-stock-alarm .kza-sound{margin-right:auto;border:0!important;background:transparent!important;color:#8d6e63!important;font-size:12px!important;padding:0 4px!important;}'
-            + '@media (max-width:560px){#kz-stock-alarm .kza-actions button{flex:1 1 auto}#kz-stock-alarm .kza-sound{flex-basis:100%!important;order:9}}';
+            + '#kz-stock-alarm .kza-view{border:1px solid #5d4037;background:#fff;color:#3d2c2a;}'
+            + '#kz-stock-alarm .kza-ack{border:0;background:#c62828;color:#fff;box-shadow:0 6px 14px rgba(198,40,40,.25);}'
+            + '#kz-stock-alarm .kza-ack:hover{background:#b71c1c;}'
+            + '#kz-stock-alarm .kza-sound{margin-right:auto;display:inline-flex;align-items:center;gap:6px;height:34px!important;padding:0 12px!important;border:1px solid #e6dad2!important;border-radius:999px!important;background:#fff!important;color:#6d5a52!important;font-size:12.5px!important;}'
+            + '#kz-stock-alarm .kza-sound i{width:8px;height:8px;border-radius:50%;background:#2e7d32;}'
+            + '#kz-stock-alarm .kza-sound.is-off i{background:#bdb3ad;}'
+            + '@media (max-width:640px){'
+            + '#kz-stock-alarm{padding:0;align-items:flex-end;}'
+            + '#kz-stock-alarm .kza-card{width:100%;max-height:92vh;border-radius:20px 20px 0 0;}'
+            + '#kz-stock-alarm .kza-head{padding:16px 16px 12px;}'
+            + '#kz-stock-alarm h2{font-size:17px;}'
+            + '#kz-stock-alarm .kza-tiles{gap:6px;padding:12px 16px 4px;}'
+            + '#kz-stock-alarm .kza-tile{padding:8px 6px;align-items:center;text-align:center;border-radius:12px;}'
+            + '#kz-stock-alarm .kza-tile b{font-size:18px;}'
+            + '#kz-stock-alarm .kza-tile span{font-size:10.5px;white-space:normal;line-height:1.2;}'
+            + '#kz-stock-alarm .kza-body{padding:4px 16px 12px;}'
+            + '#kz-stock-alarm .kza-row{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"tag qty" "main main";gap:6px 10px;padding:12px;}'
+            + '#kz-stock-alarm .kza-tag{grid-area:tag;}'
+            + '#kz-stock-alarm .kza-qty{grid-area:qty;}'
+            + '#kz-stock-alarm .kza-main{grid-area:main;}'
+            + '#kz-stock-alarm .kza-name span{white-space:normal;}'
+            + '#kz-stock-alarm .kza-actions{flex-wrap:wrap;padding:12px 16px calc(14px + env(safe-area-inset-bottom));}'
+            + '#kz-stock-alarm .kza-actions{gap:8px;}'
+            + '#kz-stock-alarm .kza-actions button{flex:1 1 calc(50% - 4px);min-width:0;padding:0 8px;font-size:13.5px;}'
+            + '#kz-stock-alarm .kza-ack{flex-basis:100%!important;order:-1;}'
+            + '#kz-stock-alarm .kza-sound{flex:0 0 auto!important;order:9;margin:2px auto 0!important;height:30px!important;}'
+            + '}';
         (document.head || document.documentElement).appendChild(st);
     }
 
@@ -599,6 +645,35 @@
         stopTitleBlink();
     }
 
+    // One row of the alarm: status, name with a short detail, and the count against its alert line.
+    function alarmRow(item, cls, fresh) {
+        var label = alarmLabel(item);
+        var isNew = fresh.indexOf(item.alarmKey) >= 0;
+        var name = item.name || '';
+        var cat = null;
+        if (!name) alertCatalog().forEach(function (x) { if (x.code === item.code) cat = x; });
+        if (!name) name = cat ? cat.name : String(item.code || 'Item');
+        var detail = '';
+        var qty = '';
+        if (item.kind === 'low') {
+            var unit = item.unit ? ' ' + item.unit : '';
+            qty = '<b>' + escapeHtml(String(item.qty)) + unit + '</b><small>Alert at ' + escapeHtml(String(item.threshold)) + unit + '</small>';
+            detail = item.suggest > 0 ? 'Reorder about ' + item.suggest + unit + '.' : 'Restock soon.';
+        } else {
+            var msg = String(item.message || '');
+            if (name && msg.indexOf(name) === 0) msg = msg.slice(name.length).replace(/^[\s,:-]+/, '');
+            msg = msg.replace(/^batch\s+/i, 'Batch ').replace(/\s*\(\d+ pouch(es)?\)/i, '')
+                .replace(/\s*(Remove it from sale|Sell or use it first)\.\s*$/i, '').replace(/\.\s*$/, '');
+            detail = msg.charAt(0).toUpperCase() + msg.slice(1);
+            var pouches = (String(item.message).match(/\((\d+) pouch/) || [])[1];
+            if (pouches) qty = '<b>' + pouches + ' pouches</b><small>' + (item.kind === 'expired' ? 'Remove from sale' : 'Sell first') + '</small>';
+        }
+        return '<li class="kza-row"><span class="kza-tag ' + cls[label] + '">' + label + '</span>'
+            + '<div class="kza-main"><div class="kza-name"><span>' + escapeHtml(name) + '</span>' + (isNew ? '<em class="kza-new">NEW</em>' : '') + '</div>'
+            + '<div class="kza-detail">' + escapeHtml(detail) + '</div></div>'
+            + '<div class="kza-qty">' + qty + '</div></li>';
+    }
+
     function showAlarm(items, fresh) {
         injectAlarmStyle();
         var box = document.getElementById('kz-stock-alarm');
@@ -617,11 +692,12 @@
                 var keys = String(box.getAttribute('data-keys') || '').split(',').filter(Boolean);
                 if (act === 'sound') {
                     writeJson('kzStockAlarmSound', !soundOn());
-                    btn.textContent = soundOn() ? '🔊 Sound on' : '🔇 Sound off';
+                    btn.innerHTML = '<i></i>' + (soundOn() ? 'Alarm sound: On' : 'Alarm sound: Off');
+                    btn.classList.toggle('is-off', !soundOn());
                     if (soundOn()) playAlarmSound();
                     return;
                 }
-                if (act === 'later') {
+                if (act === 'later' || act === 'close') {
                     st.snoozeUntil = Date.now() + ALARM_SNOOZE_MS;
                 } else {
                     keys.forEach(function (k) { st.ack[k] = Date.now(); });
@@ -643,33 +719,29 @@
         var order = { 'Expired': 0, 'Out of stock': 1, 'Low stock': 2, 'Near expiry': 3 };
         var sorted = items.slice().sort(function (a, b) { return order[alarmLabel(a)] - order[alarmLabel(b)]; });
         var cls = { 'Expired': 'is-expired', 'Out of stock': 'is-out', 'Low stock': 'is-low', 'Near expiry': 'is-near' };
-        var chips = [
-            counts.expired ? '<span class="kza-count is-expired">' + counts.expired + ' expired</span>' : '',
-            counts.out ? '<span class="kza-count is-out">' + counts.out + ' out of stock</span>' : '',
-            counts.low ? '<span class="kza-count is-low">' + counts.low + ' low stock</span>' : '',
-            counts.near ? '<span class="kza-count is-near">' + counts.near + ' near expiry</span>' : ''
-        ].join('');
-        var types = {};
-        items.forEach(function (item) { types[item.stockType] = (types[item.stockType] || 0) + 1; });
-        chips += ['Finished product', 'Raw material', 'Packaging material'].filter(function (t) { return types[t]; })
-            .map(function (t) { return '<span class="kza-count kza-typechip">' + types[t] + ' ' + t.toLowerCase() + (types[t] === 1 ? '' : 's') + '</span>'; }).join('');
         box.setAttribute('data-keys', items.map(function (i) { return i.alarmKey; }).join(','));
+        var tiles = [['Expired', 't-expired', counts.expired], ['Out of stock', 't-out', counts.out], ['Low stock', 't-low', counts.low], ['Near expiry', 't-near', counts.near]]
+            .map(function (t) { return '<div class="kza-tile ' + t[1] + (t[2] ? '' : ' is-zero') + '"><b>' + t[2] + '</b><span>' + t[0] + '</span></div>'; }).join('');
+        var groups = ['Finished product', 'Raw material', 'Packaging material'];
+        var groupTitle = { 'Finished product': 'Finished products', 'Raw material': 'Raw materials', 'Packaging material': 'Packaging materials' };
+        var sections = groups.map(function (type) {
+            var rows = sorted.filter(function (item) { return (item.stockType || 'Finished product') === type; });
+            if (!rows.length) return '';
+            return '<section class="kza-group"><h3>' + groupTitle[type] + ' <em>' + rows.length + '</em></h3><ul class="kza-rows">'
+                + rows.map(function (item) { return alarmRow(item, cls, fresh); }).join('') + '</ul></section>';
+        }).join('');
         box.innerHTML = '<div class="kza-card">'
-            + '<div class="kza-head"><div class="kza-icon" aria-hidden="true">!</div><div>'
-            + '<h2 id="kza-title">Stock alert: action needed</h2>'
-            + '<p class="kza-sub">' + (items.length === 1 ? 'This item needs' : 'These ' + items.length + ' items need') + ' attention now. Expired stock must not be sold; restock low items and use near-expiry stock first.</p>'
-            + '</div></div>'
-            + '<div class="kza-counts">' + chips + '</div>'
-            + '<ul class="kza-list">' + sorted.map(function (item) {
-                var label = alarmLabel(item);
-                var isNew = fresh.indexOf(item.alarmKey) >= 0;
-                return '<li><span class="kza-tag ' + cls[label] + '">' + label + '</span><span><span class="kza-type">' + escapeHtml(item.stockType || '') + '</span>' + escapeHtml(item.message) + (isNew ? '<span class="kza-new">NEW</span>' : '') + '</span></li>';
-            }).join('') + '</ul>'
+            + '<div class="kza-head"><div class="kza-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg></div>'
+            + '<div class="kza-titles"><h2 id="kza-title">Stock alerts need your attention</h2>'
+            + '<p class="kza-sub">' + items.length + (items.length === 1 ? ' item' : ' items') + ' to check. Do not sell expired stock, restock low items, and use near-expiry stock first.</p></div>'
+            + '<button type="button" class="kza-close" data-kza="close" aria-label="Close (remind me in 30 minutes)" title="Close (remind me in 30 minutes)">&times;</button></div>'
+            + '<div class="kza-tiles">' + tiles + '</div>'
+            + '<div class="kza-body">' + sections + '</div>'
             + '<div class="kza-actions">'
-            + '<button type="button" class="kza-sound" data-kza="sound">' + (soundOn() ? '🔊 Sound on' : '🔇 Sound off') + '</button>'
+            + '<button type="button" class="kza-sound' + (soundOn() ? '' : ' is-off') + '" data-kza="sound"><i></i>' + (soundOn() ? 'Alarm sound: On' : 'Alarm sound: Off') + '</button>'
             + '<button type="button" class="kza-later" data-kza="later">Remind me in 30 min</button>'
             + (/alert-(headadmin|admin|staff)\.html$/i.test(location.pathname || '') ? '' : '<button type="button" class="kza-view" data-kza="view">View Alerts</button>')
-            + '<button type="button" class="kza-ack" data-kza="ack">Acknowledge</button>'
+            + '<button type="button" class="kza-ack" data-kza="ack">Acknowledge all</button>'
             + '</div></div>';
         box.hidden = false;
         var ack = box.querySelector('.kza-ack');
@@ -807,6 +879,7 @@
             if (row.qty <= row.threshold) {
                 items.push({
                     kind: 'low', code: row.code, name: row.name,
+                    qty: row.qty, threshold: row.threshold, unit: unit.trim(), suggest: suggestedOrder(row),
                     severity: row.qty <= 0 || row.qty <= Math.floor(row.threshold / 2) ? 'Critical' : 'Warning',
                     actions: 'restock,dismiss',
                     message: (row.qty <= 0 ? row.name + ' is out of stock' : row.name + ' is at ' + row.count)

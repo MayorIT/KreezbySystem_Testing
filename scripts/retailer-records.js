@@ -10,7 +10,17 @@
 const crypto = require("crypto");
 const FILE_MAP = require("../data/retailer-name-map.json");
 
-const TOKEN_DAYS = 30;
+// Session lengths. A session ends after the idle time with no request, and always after the
+// longest time, even when used. Admin and staff sessions are short because they run the shop.
+const HOUR = 3600 * 1000;
+const SESSION_POLICY = {
+  admins: { idle: 12 * HOUR, max: 7 * 24 * HOUR },
+  staff: { idle: 12 * HOUR, max: 7 * 24 * HOUR },
+  retailers: { idle: 7 * 24 * HOUR, max: 30 * 24 * HOUR },
+  customers: { idle: 7 * 24 * HOUR, max: 30 * 24 * HOUR },
+};
+// A still-used session gets a fresh token at most this often (sent back in X-Kreezby-Token-Refresh).
+const REFRESH_AFTER_MS = 15 * 60 * 1000;
 
 /** Same cleaning as the import: lowercase, & -> and, punctuation -> spaces. */
 function cleanName(name) {
@@ -60,21 +70,55 @@ function accountForEntry(map, sheet, entry) {
 }
 
 function secret() {
-  return process.env.SESSION_SECRET || crypto.createHash("sha256").update("kreezby-session|" + (process.env.MONGODB_URI || "local")).digest("hex");
+  if (process.env.SESSION_SECRET) return process.env.SESSION_SECRET;
+  if (!secret.warned) {
+    secret.warned = true;
+    console.warn("SESSION_SECRET is not set: sign-in tokens use a key derived from MONGODB_URI. Set SESSION_SECRET (64 random characters) in .env and in Vercel.");
+  }
+  return crypto.createHash("sha256").update("kreezby-session|" + (process.env.MONGODB_URI || "local")).digest("hex");
 }
 
 function sign(body) {
   return crypto.createHmac("sha256", secret()).update(body).digest("base64url");
 }
 
-/** Token for a signed-in account: { id, bucket } plus an expiry. */
-function issueToken(id, bucket) {
-  const body = Buffer.from(JSON.stringify({ id: String(id), bucket: String(bucket), exp: Date.now() + TOKEN_DAYS * 864e5 })).toString("base64url");
+function policyFor(bucket) {
+  return SESSION_POLICY[bucket] || SESSION_POLICY.customers;
+}
+
+/**
+ * Token for a signed-in account: { id, bucket, head, sid, iat, exp, abs }.
+ *  sid: the session (stays the same when the token is refreshed, so signing out can end it),
+ *  iat: when this token was made, exp: idle expiry, abs: the session's last possible moment.
+ */
+function issueToken(id, bucket, extra) {
+  extra = extra || {};
+  const now = Date.now();
+  const policy = policyFor(String(bucket));
+  const abs = Number(extra.abs) > now ? Math.min(Number(extra.abs), now + policy.max) : now + policy.max;
+  const payload = {
+    id: String(id),
+    bucket: String(bucket),
+    sid: String(extra.sid || crypto.randomBytes(12).toString("base64url")),
+    iat: now,
+    exp: Math.min(now + policy.idle, abs),
+    abs,
+  };
+  if (extra.head) payload.head = true;
+  const body = Buffer.from(JSON.stringify(payload)).toString("base64url");
   return body + "." + sign(body);
+}
+
+/** A new token for the same session (same sid and last possible moment), or null when not due. */
+function refreshToken(payload) {
+  if (!payload || !payload.sid || Date.now() - Number(payload.iat || 0) < REFRESH_AFTER_MS) return null;
+  if (Number(payload.abs) <= Date.now()) return null;
+  return issueToken(payload.id, payload.bucket, { sid: payload.sid, abs: payload.abs, head: payload.head });
 }
 
 function readToken(req) {
   const raw = String((req.headers && req.headers["x-kreezby-token"]) || "").trim();
+  if (!raw || raw.length > 2048) return null;
   const dot = raw.lastIndexOf(".");
   if (dot <= 0) return null;
   const body = raw.slice(0, dot);
@@ -83,7 +127,11 @@ function readToken(req) {
   if (given.length !== expected.length || !crypto.timingSafeEqual(given, expected)) return null;
   try {
     const payload = JSON.parse(Buffer.from(body, "base64url").toString("utf8"));
-    if (!payload || !payload.id || !(payload.exp > Date.now())) return null;
+    const now = Date.now();
+    // Tokens made before sessions had an id (sid) are no longer accepted: sign in again.
+    if (!payload || !payload.id || !payload.sid || !SESSION_POLICY[payload.bucket]) return null;
+    if (!(payload.exp > now) || !(payload.abs > now) || !(Number(payload.iat) <= now + 60000)) return null;
+    if (payload.abs - payload.iat > policyFor(payload.bucket).max + 60000) return null;
     return payload;
   } catch (error) {
     return null;
@@ -263,4 +311,4 @@ function buildRouteSheet(body, accounts) {
   };
 }
 
-module.exports = { syncRetailerSales, ensureRetailerSales, buildRouteSheet, cleanName, accountForEntry, loadNameMap, issueToken, readToken, recordsForAccount, tagSheets };
+module.exports = { syncRetailerSales, ensureRetailerSales, buildRouteSheet, cleanName, accountForEntry, loadNameMap, issueToken, readToken, refreshToken, SESSION_POLICY, recordsForAccount, tagSheets };

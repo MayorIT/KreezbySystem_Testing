@@ -1205,8 +1205,8 @@
         var kind = String(movementType || '').toLowerCase();
         if (!MOVEMENT_KINDS[kind] || kind === 'retailer-return') { lastMovementError = 'Choose a movement type.'; return null; }
         // Stock is never edited or deleted: it comes in (stock in) and raw/packaging materials go
-        // out when used in production (recorded by Inventory > Production) or as waste / spoiled,
-        // which always needs a reason.
+        // out when used in production (stock out, recorded on the Add stock card) or as waste /
+        // spoiled, which always needs a reason.
         if (kind !== 'stock-in' && kind !== 'usage' && kind !== 'waste') { lastMovementError = 'Materials can only be added (stock in), used in production, or taken out as waste / spoiled.'; return null; }
         if (kind === 'waste' && String(note || '').trim().length < 3) { lastMovementError = 'Type the reason for the waste / spoiled stock (e.g. "flour got wet").'; return null; }
         if (kind === 'usage' || kind === 'waste') costValue = null;
@@ -1832,7 +1832,7 @@
                 + '<div class="fr-group" data-fr-group="material" hidden>'
                 + '<label class="fr-field"><span class="fr-label">' + stockFieldIcon('material') + '<span id="fr-material-label">Raw material</span></span>'
                 + '<input id="fr-material" type="text" list="fr-material-list" placeholder="Type a raw material"><datalist id="fr-material-list"></datalist></label>'
-                + stockField('fr-move', 'Movement', 'move', '<select id="fr-move"><option value="stock-in">Stock in (received)</option><option value="waste">Stock out (waste / spoiled)</option></select>')
+                + stockField('fr-move', 'Movement', 'move', '<select id="fr-move"><option value="stock-in">Stock in (received)</option><option value="usage">Stock out (used in production)</option><option value="waste">Stock out (waste / spoiled)</option></select>')
                 + stockField('fr-qty', 'Quantity', 'qty', '<input id="fr-qty" type="number" min="1" value="1">')
                 + stockField('fr-unit-cost', 'Cost per unit (₱)', 'price', '<input id="fr-unit-cost" type="number" min="0" step="0.01" placeholder="0.00">')
                 + stockField('fr-note', 'Note', 'note', '<input id="fr-note" type="text" placeholder="Supplier, batch or reason (optional)">')
@@ -1862,7 +1862,7 @@
                 + '<p style="margin:0 0 10px;color:#5d4037;">Type any raw material, then add the quantity received.</p>'
                 + '<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:end;">'
                 + '<label>Raw material<br><input id="fr-material" type="text" list="fr-material-list" placeholder="Type a raw material"><datalist id="fr-material-list">' + materialOptions + '</datalist></label>'
-                + '<label>Movement<br><select id="fr-move"><option value="stock-in">Stock in (received)</option><option value="waste">Stock out (waste / spoiled)</option></select></label>'
+                + '<label>Movement<br><select id="fr-move"><option value="stock-in">Stock in (received)</option><option value="usage">Stock out (used in production)</option><option value="waste">Stock out (waste / spoiled)</option></select></label>'
                 + '<label>Quantity<br><input id="fr-qty" type="number" min="1" value="1" style="width:90px;"></label>'
                 + '<label>Cost per unit (₱)<br><input id="fr-unit-cost" type="number" min="0" step="0.01" placeholder="0.00" style="width:110px;"></label>'
                 + '<label>Note<br><input id="fr-note" type="text" placeholder="Supplier, batch or reason"></label>'
@@ -1928,7 +1928,7 @@
             var next = name ? recordMaterialMovement(name, document.getElementById('fr-move').value, document.getElementById('fr-qty').value, (document.getElementById('fr-note') || {}).value, kind, costNode ? costNode.value : null) : null;
             document.getElementById('fr-stock-note').textContent = !name
                 ? (kind === 'packaging' ? 'Type a packaging material name.' : 'Type a raw material name.')
-                : (next == null ? (lastMovementError || 'Enter a quantity greater than zero.') : (document.getElementById('fr-move').value === 'waste' ? document.getElementById('fr-qty').value + ' recorded as waste / spoiled. ' : '') + name + ' now has ' + next + ' on hand.'
+                : (next == null ? (lastMovementError || 'Enter a quantity greater than zero.') : (document.getElementById('fr-move').value === 'waste' ? document.getElementById('fr-qty').value + ' recorded as waste / spoiled. ' : document.getElementById('fr-move').value === 'usage' ? document.getElementById('fr-qty').value + ' stocked out as used in production. ' : '') + name + ' now has ' + next + ' on hand.'
                     + (lastMovementCost != null && costNode && costNode.value !== '' ? ' Cost per unit: ₱' + Number(lastMovementCost).toFixed(2) + ', stock value ₱' + (Number(lastMovementCost) * next).toFixed(2) + '.' : '')
                     + ' Movement saved to the log below.');
             if (next != null) lastMovementCost = null;
@@ -1936,8 +1936,8 @@
         });
         fillProduct();
 
-        // Stock out (waste / spoiled) keeps the cost per unit, so its field is hidden. Use in
-        // production is recorded automatically by Inventory > Production.
+        // Stock out (used in production, or waste / spoiled) keeps the cost per unit, so its field
+        // is hidden.
         var moveSelect = document.getElementById('fr-move');
         var syncMoveFields = function () {
             var costInput = document.getElementById('fr-unit-cost');
@@ -1945,9 +1945,11 @@
             var out = moveSelect && moveSelect.value !== 'stock-in';
             if (field) field.style.display = out ? 'none' : '';
             var noteInput = document.getElementById('fr-note');
-            if (noteInput) noteInput.placeholder = out
-                ? 'Reason (required), e.g. flour got wet'
-                : 'Supplier, batch or reason (optional)';
+            if (noteInput) noteInput.placeholder = moveSelect && moveSelect.value === 'usage'
+                ? 'Flavor or batch it was used for (optional)'
+                : out
+                    ? 'Reason (required), e.g. flour got wet'
+                    : 'Supplier, batch or reason (optional)';
         };
         if (moveSelect) moveSelect.addEventListener('change', syncMoveFields);
         syncMoveFields();
@@ -1967,9 +1969,9 @@
         var typeSelect = document.getElementById('fr-type');
         if (typeSelect) {
             var LEADS = {
-                product: 'Add a new batch with its produced and expiry dates' + (canEditPrice() ? ' (you can also set the selling price)' : '') + '. Stock can only be added; sales deduct finished goods automatically. To take the ingredients off automatically, use Production instead.',
-                raw: 'Type any raw material, then record stock received (stock in), or stock thrown away as waste / spoiled with its reason. Ingredients used in production come off automatically in Production.',
-                packaging: 'Type any packaging material (pouches, stickers), then record stock received, or waste / spoiled with its reason. Adding finished pouches uses packaging automatically.'
+                product: 'Add a new batch with its produced and expiry dates' + (canEditPrice() ? ' (you can also set the selling price)' : '') + '. Stock can only be added; sales deduct finished goods automatically.',
+                raw: 'Type any raw material, then record stock received (stock in), stock taken out for production (used in production), or stock thrown away as waste / spoiled with its reason.',
+                packaging: 'Type any packaging material (pouches, stickers), then record stock received, stock taken out for production, or waste / spoiled with its reason. Adding finished pouches uses packaging automatically.'
             };
             var applyType = function () {
                 var type = typeSelect.value;
@@ -2102,7 +2104,7 @@
         disposeExpiredBatch: disposeExpiredBatch,
         lastSaleShort: function () { return lastSaleShort; },
         materialByName: materialByName,
-        // Every raw and packaging material with its stock on hand (for Inventory > Production).
+        // Every raw and packaging material with its stock on hand.
         materials: function () {
             var stock = materialStockMap();
             return allMaterials().map(function (m) {

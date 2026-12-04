@@ -394,11 +394,10 @@
     }
 
     function render() {
-        if (window.__kzStocksViewMode) viewMode = window.__kzStocksViewMode;
+        if (window.__kzStocksViewMode && window.__kzStocksViewMode !== 'production') viewMode = window.__kzStocksViewMode;
         var body = document.getElementById('stocks-table-body');
         if (!body || !document.getElementById('stocks-master-list-panel-view')) return;
         syncArchiveChrome();
-        if (syncProductionView()) return;
         var info = pageSlice(visibleItems());
         syncRawColumns();
         if (!info.rows.length) {
@@ -431,7 +430,7 @@
                         '<td class="po-col-date">' + (raw ? '' : esc(line.produced || '—')) + '</td>' +
                         '<td class="po-col-date">' + (raw ? '' : esc(line.expires || '—')) + '</td>' +
                         '<td class="po-col-unit">' + (raw ? '' : esc(displayUnit(item, line.qty))) + '</td>' +
-                        '<td class="po-col-qty"><span class="inventory-count-text ' + (low ? 'low-warning' : 'high-stock') + '">' + line.qty + (raw && window.KreezbyProduction && window.KreezbyProduction.unitFor(item.code) ? ' ' + esc(window.KreezbyProduction.unitFor(item.code)) : '') + '</span></td>' +
+                        '<td class="po-col-qty"><span class="inventory-count-text ' + (low ? 'low-warning' : 'high-stock') + '">' + line.qty + '</span></td>' +
                         '<td class="po-col-cost">' + peso(item.cost) + '</td>' +
                         '<td class="po-col-action">' + (first ? buildMenu(item) : '') + '</td>' +
                         '</tr>';
@@ -662,10 +661,6 @@
                 '<form id="stocks-edit-form" class="se-form">' +
                 summary +
                 '<div class="se-grid">' + priceSection + alertSection + '</div>' +
-                (item.type === 'finished-product' && !isStaffPage()
-                    ? '<section class="se-section"><h5>Recipe per batch</h5><p class="se-hint">The raw materials one batch of ' + esc(item.name) + ' uses. They come off the Inventory automatically when a batch is prepared in Production.</p>'
-                        + '<button type="button" class="se-cancel" data-open-recipe="' + esc(item.code) + '">Open recipe in Production</button></section>'
-                    : '') +
                 '<div class="se-actions"><button type="button" class="se-cancel" id="stocks-edit-cancel">Cancel</button>' +
                 '<button class="btn-call-to-action se-save" type="submit">Save changes</button></div>' +
                 '</form>';
@@ -733,7 +728,7 @@
     }
 
     function setViewMode(mode) {
-        viewMode = mode === 'archive' || mode === 'expired' || mode === 'production' ? mode : 'active';
+        viewMode = mode === 'archive' || mode === 'expired' ? mode : 'active';
         // The page can load this script twice (page + fast navigation); both copies follow one view.
         window.__kzStocksViewMode = viewMode;
         listPage = 1;
@@ -742,8 +737,7 @@
         scrollStocksToTop();
     }
 
-    // Adds the Expired button between Active and Archive, and Production after them, when the
-    // page does not have them yet.
+    // Adds the Expired button between Active and Archive when the page does not have it yet.
     function ensureExpiredButton() {
         var bar = document.getElementById('stocks-view-switch');
         if (!bar) return;
@@ -765,54 +759,9 @@
             var archiveBtn = bar.querySelector('[data-stocks-view="archive"]');
             bar.insertBefore(btn, archiveBtn || null);
         }
-        if (!bar.querySelector('[data-stocks-view="production"]')) {
-            var prod = document.createElement('button');
-            prod.type = 'button';
-            prod.className = 'stocks-view-btn';
-            prod.setAttribute('data-stocks-view', 'production');
-            prod.textContent = 'Production';
-            bar.appendChild(prod);
-        }
-    }
-
-    // Inventory > Production: prepare and finish batches (js/kreezby-production.js).
-    function syncProductionView() {
-        var panel = document.getElementById('stocks-master-list-panel-view');
-        if (!panel) return false;
-        var on = viewMode === 'production';
-        var body = panel.querySelector('.po-list-body') || panel;
-        var host = document.getElementById('stocks-production-host');
-        if (on && !host) {
-            host = document.createElement('div');
-            host.id = 'stocks-production-host';
-            body.insertBefore(host, body.firstChild);
-        }
-        ['.po-table-scroll-wrap', '#stocks-list-footer'].forEach(function (sel) {
-            var node = panel.querySelector(sel);
-            if (node) node.style.display = on ? 'none' : '';
-        });
-        ['stocks-page-size', 'stocks-type-filter', 'stocks-search-input'].forEach(function (id) {
-            var node = document.getElementById(id);
-            var wrap = node && (node.closest('label') || node.closest('.search-field-wrap'));
-            if (wrap) wrap.style.display = on ? 'none' : '';
-        });
-        if (host) host.hidden = !on;
-        if (on) {
-            var count = document.getElementById('stocks-list-count');
-            if (count) count.textContent = '';
-            if (window.KreezbyProduction) window.KreezbyProduction.mount(host);
-            else {
-                host.innerHTML = '<p class="kzp-lead">Loading Production…</p>';
-                if (!document.getElementById('kreezby-production-script')) {
-                    var s = document.createElement('script');
-                    s.id = 'kreezby-production-script';
-                    s.src = '../js/kreezby-production.js?v=20261117';
-                    s.onload = function () { if (viewMode === 'production' && window.KreezbyProduction) window.KreezbyProduction.mount(host); };
-                    document.head.appendChild(s);
-                }
-            }
-        }
-        return on;
+        // Production view was removed: raw materials are stocked out on the Add stock card.
+        var oldProd = bar.querySelector('[data-stocks-view="production"]');
+        if (oldProd) oldProd.remove();
     }
 
     function syncArchiveChrome() {
@@ -823,7 +772,7 @@
         var list = catalog();
         var archivedCount = list.filter(function (item) { return manuallyArchived(item, archived); }).length;
         var expiredCount = list.filter(function (item) { return hasExpiredStock(item); }).length;
-        if (title) title.textContent = viewMode === 'archive' ? 'Archived Stocks' : viewMode === 'expired' ? 'Expired Stocks' : viewMode === 'production' ? 'Production' : 'List of Stocks';
+        if (title) title.textContent = viewMode === 'archive' ? 'Archived Stocks' : viewMode === 'expired' ? 'Expired Stocks' : 'List of Stocks';
         if (host) host.hidden = viewMode !== 'active';
         document.querySelectorAll('#stocks-view-switch [data-stocks-view]').forEach(function (btn) {
             var view = btn.getAttribute('data-stocks-view');
@@ -861,16 +810,6 @@
             listPage += pager.getAttribute('data-stocks-pager') === 'next' ? 1 : -1;
             render();
             scrollStocksToTop();
-            return;
-        }
-        var recipeBtn = event.target.closest ? event.target.closest('[data-open-recipe]') : null;
-        if (recipeBtn) {
-            event.preventDefault();
-            var recipeCode = recipeBtn.getAttribute('data-open-recipe');
-            backToList();
-            setViewMode('production');
-            var openIt = function () { if (window.KreezbyProduction) window.KreezbyProduction.openRecipe(recipeCode); };
-            if (window.KreezbyProduction) openIt(); else setTimeout(openIt, 600);
             return;
         }
         var actionBtn = event.target.closest ? event.target.closest('#stocks-master-list-panel-view .action-trigger-btn[data-menu]') : null;

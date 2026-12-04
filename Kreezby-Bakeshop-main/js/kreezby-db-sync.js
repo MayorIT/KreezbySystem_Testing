@@ -59,6 +59,17 @@
     });
   })();
 
+  // Reads the (unverified) contents of a session token: { id, bucket, sid, exp, abs }.
+  function tokenPayload(t) {
+    try {
+      var body = String(t || "").split(".")[0];
+      if (!body) return {};
+      var json = atob(body.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((body.length + 3) % 4));
+      return JSON.parse(json) || {};
+    } catch (e) { return {}; }
+  }
+  window.__kzTokenPayload = tokenPayload;
+
   // Every request to this site's API carries the signed-in account's session token, so the
   // server can check who is asking (guests get public data only).
   (function attachSessionToken() {
@@ -67,6 +78,25 @@
     function token() {
       try { return (JSON.parse(localStorage.getItem("kreezby_session") || "{}") || {}).token || ""; } catch (e) { return ""; }
     }
+    // The server sends a fresh token for a session that is still in use (the idle limit then
+    // counts from now). Keep it, so the session lasts while the page is used.
+    function adoptToken(next) {
+      next = String(next || "").trim();
+      if (!next || next.length > 2048) return;
+      try {
+        var raw = localStorage.getItem("kreezby_session");
+        var s = raw ? JSON.parse(raw) || {} : null;
+        if (!s || !s.token || s.token === next) return;
+        var p = tokenPayload(next);
+        // Only a newer token of the same session is taken (never another account's).
+        if (!p.sid || p.sid !== tokenPayload(s.token).sid) return;
+        s.token = next;
+        if (s.remember && p.abs) s.rememberUntil = Number(p.abs);
+        window.__kzTokenRefreshing = true;
+        try { localStorage.setItem("kreezby_session", JSON.stringify(s)); } finally { window.__kzTokenRefreshing = false; }
+      } catch (e) { /* keep the current token */ }
+    }
+    window.__kzAdoptToken = adoptToken;
     function isApi(url) {
       var text = String(url || "");
       if (/^\/api\//.test(text) || /^(\.\.\/)+api\//.test(text)) return true;
@@ -89,6 +119,7 @@
         if (t) {
           try { this.setRequestHeader("X-Kreezby-Token", t); } catch (e) { /* already sent */ }
           this.addEventListener("load", function () {
+            try { adoptToken(this.getResponseHeader("X-Kreezby-Token-Refresh")); } catch (e0) { /* header not readable */ }
             var text = "";
             try { text = this.responseType === "" || this.responseType === "text" ? String(this.responseText || "") : ""; } catch (e) { text = ""; }
             if (this.status === 401 && /session has expired/i.test(text) && window.__kzSessionExpired) window.__kzSessionExpired();
@@ -110,6 +141,7 @@
         }
         var p = nativeFetch.call(this, input, init);
         if (t) p.then(function (res) {
+          try { if (res && res.headers) adoptToken(res.headers.get("X-Kreezby-Token-Refresh")); } catch (e0) { /* header not readable */ }
           if (!res || res.status !== 401 || !window.__kzSessionExpired) return;
           res.clone().text().then(function (text) { if (/session has expired/i.test(text)) window.__kzSessionExpired(); }, function () {});
         }, function () {});
@@ -129,7 +161,10 @@
       var s = raw ? JSON.parse(raw) || {} : null;
       var alive = /(?:^|;\s*)kz_alive=1(?:;|$)/.test(document.cookie || "");
       if (s) {
-        var expired = s.rememberUntil && Date.now() > Number(s.rememberUntil);
+        var tp = s.token ? tokenPayload(s.token) : null;
+        var tokenOver = !!(tp && ((tp.exp && Date.now() > Number(tp.exp)) || (tp.abs && Date.now() > Number(tp.abs))));
+        var expired = tokenOver || (s.rememberUntil && Date.now() > Number(s.rememberUntil));
+        if (tokenOver) s.remember = true; // end the sign-in below whatever "Remember me" was
         if ((s.remember === false && !alive) || (s.remember === true && expired)) {
           localStorage.removeItem("kreezby_session");
           s = null;
@@ -697,9 +732,20 @@
       var bar = document.createElement("div");
       bar.setAttribute("role", "alert");
       bar.style.cssText = "position:fixed;left:50%;bottom:18px;transform:translateX(-50%);z-index:100000;background:#b3261e;color:#fff;padding:12px 18px;border-radius:12px;font:600 14px/1.4 system-ui,sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.25);max-width:92vw";
-      bar.textContent = "Your session has expired. Log out and log in again so your changes can be saved.";
+      bar.textContent = "Your session has ended. Taking you to the login page; your unsaved changes are kept and saved after you log in.";
       document.body.appendChild(bar);
     } catch (e) { /* page without a body */ }
+    // Portal pages: end the sign-in on this device and open the login page.
+    try {
+      var here = String(location.pathname || "").replace(/\\/g, "/");
+      var m = here.match(/^(.*\/)(head_admin|admin|staff|retailer|customer|it_kreezby)\/([^\/]*)$/i);
+      if (m && !/guest/i.test(m[3])) {
+        setTimeout(function () {
+          try { nativeRemove.call(localStorage, "kreezby_session"); } catch (e) { /* ignore */ }
+          location.replace(m[1] + "auth/log_in.html");
+        }, 3000);
+      }
+    } catch (e) { /* stay on the page */ }
   }
 
   function flush() {
@@ -990,6 +1036,7 @@
 
   Storage.prototype.setItem = function (key, value) {
     var stored = String(value);
+    if (this === localStorage && key === "kreezby_session" && !window.__kzTokenRefreshing) endServerSession(nativeGet.call(this, key), stored);
     // Writing the same value again is a no-op: no upload, no "something changed" for others.
     if (this === localStorage && !applyingRemote && nativeGet.call(this, key) === stored && pending[key] === undefined) return;
     nativeSet.call(this, key, stored);
@@ -997,7 +1044,22 @@
     if (this === localStorage && !applyingRemote) schedulePermissionPublish(key);
   };
 
+  // Signing out (the session is removed, or replaced by another account's) also ends the old
+  // session on the server, so its token cannot be used again.
+  function endServerSession(oldRaw, newRaw) {
+    try {
+      var oldToken = ((oldRaw && JSON.parse(oldRaw)) || {}).token;
+      if (!oldToken) return;
+      var newToken = ((newRaw && JSON.parse(newRaw)) || {}).token;
+      if (newToken && tokenPayload(newToken).sid === tokenPayload(oldToken).sid) return; // refreshed, same session
+      if (!window.fetch) return;
+      fetch("/api/logout", { method: "POST", keepalive: true, credentials: "same-origin",
+        headers: { "Content-Type": "application/json", "X-Kreezby-Token": oldToken }, body: "{}" }).catch(function () {});
+    } catch (e) { /* signing out here still works */ }
+  }
+
   Storage.prototype.removeItem = function (key) {
+    if (this === localStorage && key === "kreezby_session") endServerSession(nativeGet.call(this, key), null);
     nativeRemove.call(this, key);
     if (this === localStorage && !applyingRemote && isShared(key)) queue(key, null);
     if (this === localStorage && !applyingRemote) schedulePermissionPublish(key);

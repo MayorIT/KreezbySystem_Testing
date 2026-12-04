@@ -1,0 +1,7 @@
+Claude outputs/
+*.zip
+*.bat
+backups/
+reset-*-output.txt
+.vscode/
+.env

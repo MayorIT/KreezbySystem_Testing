@@ -2,3 +2,5 @@
 node_modules/
 backups/
 reset-*-output.txt
+Claude outputs/
+*.zip
