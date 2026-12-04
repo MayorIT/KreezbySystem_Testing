@@ -12,7 +12,7 @@
 
     var DEFAULT_USERS = {
         admins: [
-            { id: 'admin-owner', name: 'Criselda Ramos', username: 'marcela_admin', role: 'Owner', accountType: 'Head Administrator' },
+            { id: 'admin-owner', name: 'Criselda Ramos', username: 'marcela_h-admin', role: 'Owner', accountType: 'Head Administrator' },
             { id: 'admin-ops', name: 'Brent Ramos', username: 'brent_admin', role: 'Operation Manager', accountType: 'Administrator' },
             { id: 'admin-marketing', name: 'Ailore Embalzado', username: 'ailore_admin', role: 'Marketing', accountType: 'Administrator' }
         ],
@@ -216,7 +216,7 @@
         users.admins.forEach(function (user) {
             if (!user) return;
             var username = String(user.username || '').toLowerCase();
-            if (user.id === 'admin-owner' || username === 'marcela_admin' || user.name === 'Marcela Criselda Ramos') {
+            if (user.id === 'admin-owner' || username === 'marcela_h-admin' || username === 'marcela_admin' || user.name === 'Marcela Criselda Ramos') {
                 if (user.name !== 'Criselda Ramos') {
                     user.name = 'Criselda Ramos';
                     changed = true;
@@ -407,7 +407,7 @@
     function isHeadAdminAccount(user) {
         if (!user) return false;
         var key = String(user.username || user.user_id || user.id || '').toLowerCase();
-        if (key === 'marcela_admin' || key === 'admin-owner') return true;
+        if (key === 'marcela_h-admin' || key === 'marcela_admin' || key === 'admin-owner') return true;
         if (key === 'brent_admin' || key === 'admin-ops' || key === 'ailore_admin' || key === 'ailore') return false;
         return String(user.role || '').toLowerCase() === 'owner';
     }

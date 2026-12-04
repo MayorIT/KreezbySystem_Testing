@@ -888,12 +888,12 @@
                 return { ok: false, message: blocked.name + ' is expired and cannot be sold.' };
             }
         }
-        for (var i = 0; i < stockLines.length; i++) {
-            var product = knownProduct(stockLines[i].name);
-            var left = dict.recordSale(product.name, stockLines[i].qty, date);
-            if (left == null) {
-                return { ok: false, message: saleErrorText(dict, product.name) + ' The paid order waits until there is enough stock.' };
-            }
+        // The whole order is taken out of stock, or none of it (never half an order).
+        var posted = typeof dict.postOrderStock === 'function'
+            ? dict.postOrderStock(stockLines.map(function (line) { return { name: knownProduct(line.name).name, qty: line.qty }; }), date)
+            : { ok: false, message: 'Inventory is not ready yet. Refresh and try again.' };
+        if (!posted.ok) {
+            return { ok: false, message: posted.message + ' The order waits until there is enough stock.' };
         }
         markPosted(order.store, order.id);
         var sales = readSales();
@@ -948,27 +948,57 @@
             return;
         }
         syncRetries = 0;
-        applyingStock = true;
+        // Each order's stock is taken by one page only: the server hands out one claim per order
+        // (shared with the paid QR Ph check on every admin/staff page). Two POS screens open at the
+        // same time can never take the same order out of stock twice.
+        var claimable = typeof dict.claimOrderDeduction === 'function';
         var count = 0;
         var skipped = [];
         var problem = '';
-        pending.forEach(function (order) {
+        var waiting = pending.length;
+        function finish() {
+            waiting -= 1;
+            if (waiting > 0) return;
+            render();
+            if (problem && !count) {
+                setStatus(problem, 'warn');
+                return;
+            }
+            if (!count) return;
+            var note = 'Stock updated for ' + count + ' online order' + (count === 1 ? '' : 's') + '.';
+            if (skipped.length) note += ' Left out of stock: ' + skipped.join(', ') + '.';
+            setStatus(note, 'ok');
+        }
+        function apply(order) {
+            applyingStock = true;
             var result = applyOnlineStock(order);
+            applyingStock = false;
             if (result.ok) count += 1;
             else if (result.message) problem = result.message;
             if (result.skipped && result.skipped.length) skipped = skipped.concat(result.skipped);
-        });
-        applyingStock = false;
-        render();
-        if (problem && !count) {
-            setStatus(problem, 'warn');
-            return;
+            return result;
         }
-        if (!count) return;
-        var note = 'Stock updated for ' + count + ' online order' + (count === 1 ? '' : 's') + '.';
-        if (skipped.length) note += ' Left out of stock: ' + skipped.join(', ') + '.';
-        setStatus(note, 'ok');
+        pending.forEach(function (order) {
+            if (!claimable) { apply(order); finish(); return; }
+            if (claimsInFlight[order.id]) { finish(); return; }
+            claimsInFlight[order.id] = true;
+            dict.claimOrderDeduction(order.id, function (won) {
+                delete claimsInFlight[order.id];
+                if (won === null) {
+                    // Server not reachable: nothing is taken now; the next check tries again.
+                    problem = problem || 'Could not reach the server to update stock for online orders. Trying again shortly.';
+                } else if (won) {
+                    var result = apply(order);
+                    if (!result.ok) dict.releaseOrderClaim(order.id);
+                } else {
+                    // Another page already took this order out of stock: only mark it as done here.
+                    markPosted(order.store, order.id);
+                }
+                finish();
+            });
+        });
     }
+    var claimsInFlight = {};
 
     function onClick(event) {
         var root = document.getElementById('pos-master');

@@ -677,12 +677,17 @@
     function saleBlockReason(productName) {
         var id = productId(productName);
         if (!id) return 'unknown';
+        var split = productBatches(productName);
+        // Batches recorded: each batch is judged by its own expiry date. Expired pouches are
+        // already left out of the sellable count, so good pouches of an older batch can still be
+        // sold when another batch has expired. Blocked only when every pouch on hand is expired.
+        if (productBatchRecords(id).length) {
+            return split.onHand > 0 && split.sellable <= 0 && split.expired > 0 ? 'expired' : '';
+        }
+        // No batch recorded yet: the product's own expiry date decides.
         var product = productById(id);
         var days = product ? daysUntil(product.expiration_date) : null;
         if (days != null && days < 0) return 'expired';
-        // Every pouch on hand is from an expired batch: nothing can be sold.
-        var split = productBatches(productName);
-        if (split.onHand > 0 && split.sellable <= 0 && split.expired > 0) return 'expired';
         return '';
     }
 
@@ -2100,6 +2105,9 @@
             return id ? productStockMap()[id] : null;
         },
         sellableStock: sellableStock,
+        postOrderStock: postOrderStock,
+        claimOrderDeduction: function (orderNumber, done) { claimOrderDeduction(orderNumber, done); },
+        releaseOrderClaim: function (orderNumber) { releaseOrderClaim(orderNumber); },
         recordRetailerReturn: recordRetailerReturn,
         disposeExpiredBatch: disposeExpiredBatch,
         lastSaleShort: function () { return lastSaleShort; },
@@ -2147,10 +2155,17 @@
                 var target = Array.isArray(fresh) ? fresh.filter(function (row) { return row && row.orderNumber === number; })[0] : null;
                 if (!target) return;
                 if (won) {
-                    Object.keys(target.items || {}).forEach(function (key) {
+                    var lines = Object.keys(target.items || {}).map(function (key) {
                         var item = target.items[key];
-                        if (item && item.name && productId(item.name)) recordSale(item.name, Number(item.qty) || 0, String(target.paidAt || target.date || '').slice(0, 10));
-                    });
+                        return item && item.name && productId(item.name) ? { name: item.name, qty: Number(item.qty) || 0 } : null;
+                    }).filter(Boolean);
+                    var posted = postOrderStock(lines, String(target.paidAt || target.date || '').slice(0, 10));
+                    if (!posted.ok) {
+                        // Not taken (e.g. not enough good pouches yet): give the claim back and try
+                        // again on the next check. The order is never half taken out of stock.
+                        releaseOrderClaim(number);
+                        return;
+                    }
                 }
                 target.inventoryDeducted = true;
                 try { localStorage.setItem('kreezbyOrders', JSON.stringify(fresh)); } catch (e) { /* ignore */ }
@@ -2158,7 +2173,54 @@
         });
     }
 
+    // Takes every line of one order out of stock, or none of them. All lines are checked first
+    // (expired, unknown, or more than the good pouches on hand, counting the same flavor on two
+    // lines together); if a line still fails, the lines already taken are put back.
+    // lines: [{ name, qty }]. Returns { ok: true } or { ok: false, message }.
+    function postOrderStock(lines, salesDate) {
+        var wanted = {};
+        var list = [];
+        (lines || []).forEach(function (line) {
+            var qty = Number(line && line.qty) || 0;
+            if (!line || !line.name || !(qty > 0)) return;
+            list.push({ name: line.name, qty: qty });
+            wanted[line.name] = (wanted[line.name] || 0) + qty;
+        });
+        if (!list.length) return { ok: false, message: 'The order has no items to take out of stock.' };
+        var names = Object.keys(wanted);
+        for (var i = 0; i < names.length; i++) {
+            var name = names[i];
+            if (!productId(name)) return { ok: false, message: name + ' is not a product in the Inventory.' };
+            if (saleBlockReason(name) === 'expired') return { ok: false, message: name + ' is expired and cannot be sold.' };
+            var good = sellableStock(name);
+            if (wanted[name] > good) {
+                return { ok: false, message: 'Not enough ' + name + ': the order needs ' + wanted[name] + ' ' + (wanted[name] === 1 ? 'pouch' : 'pouches') + ', only ' + good + ' good ' + (good === 1 ? 'pouch is' : 'pouches are') + ' in stock.' };
+            }
+        }
+        var done = [];
+        for (var j = 0; j < list.length; j++) {
+            if (recordSale(list[j].name, list[j].qty, salesDate) == null) {
+                done.reverse().forEach(function (d) { undoSale(d.name, d.qty, salesDate); });
+                return { ok: false, message: 'Stock for ' + list[j].name + ' could not be taken. Nothing was taken out of stock for this order.' };
+            }
+            done.push(list[j]);
+        }
+        return { ok: true };
+    }
+
     var claimsInFlight = {};
+    // Gives back an order's stock claim when its stock could not be taken (e.g. not enough good
+    // pouches yet), so the order is taken out of stock later instead of being skipped for good.
+    function releaseOrderClaim(orderNumber) {
+        try {
+            var xhr = new XMLHttpRequest();
+            xhr.open('POST', '/api/stock/release-claim', true);
+            xhr.setRequestHeader('Content-Type', 'application/json');
+            xhr.timeout = 10000;
+            xhr.send(JSON.stringify({ orderNumber: orderNumber }));
+        } catch (e) { /* the claim stays; head admin can check the order in Order Tracking */ }
+    }
+
     function claimOrderDeduction(orderNumber, done) {
         try {
             var xhr = new XMLHttpRequest();

@@ -1317,7 +1317,7 @@ async function guardStateWrite(req, items) {
 function isHeadRow(row) {
   if (!row) return false;
   const ids = [row.id, row.user_id, row.username].map((v) => String(v == null ? "" : v).toLowerCase());
-  return ids.some((v) => v === "admin-owner" || v === "marcela_admin") || String(row.accountType || "") === "Head Administrator" || String(row.role || "").toLowerCase() === "owner";
+  return ids.some((v) => v === "admin-owner" || v === "marcela_admin" || v === "marcela_h-admin") || String(row.accountType || "") === "Head Administrator" || String(row.role || "").toLowerCase() === "owner";
 }
 function keepHeadAdminRows(storedText, incomingText) {
   let stored, incoming;
@@ -1448,7 +1448,7 @@ app.use("/api", async (req, res, next) => {
     return deny(bucket ? 403 : 401, "Please log in to your customer account.");
   }
   // Taking a paid order out of stock is done by the shop's pages only.
-  if (req.path === "/stock/claim-order" && !internal) return deny(bucket ? 403 : 401, "Only head admin, admin and staff can update stock.");
+  if ((req.path === "/stock/claim-order" || req.path === "/stock/release-claim") && !internal) return deny(bucket ? 403 : 401, "Only head admin, admin and staff can update stock.");
   // The AI outputs (they use the shop's OpenAI credits) are for the head admin.
   if ((req.path === "/management-insight" || req.path === "/product-recommendation") && !security.isHeadAdmin(token)) {
     return deny(bucket ? 403 : 401, "Management Insight and Production Recommendation are for the head admin only.");
@@ -2174,7 +2174,7 @@ app.post("/api/login", async (req, res) => {
     // Same matching as the browser login: "marcela_admin", "marcela-admin" and "Marcela Admin" are one
     // account, and the shortcut names the login page accepts (e.g. "headadmin") point to their account.
     const squash = (v) => String(v == null ? "" : v).trim().toLowerCase().replace(/[\s._-]+/g, "");
-    const LOGIN_SHORTCUTS = { headadmin: "admin-owner", marcelaadmin: "admin-owner", brentadmin: "admin-ops", ailoreadmin: "admin-marketing" };
+    const LOGIN_SHORTCUTS = { headadmin: "admin-owner", marcelaadmin: "admin-owner", marcelahadmin: "admin-owner", brentadmin: "admin-ops", ailoreadmin: "admin-marketing" };
     const squashed = squash(identity);
     const shortcutId = LOGIN_SHORTCUTS[squashed] || "";
     // Passwords changed in the app are kept in the shared state; the login page checks them too.
@@ -2229,7 +2229,7 @@ app.post("/api/login", async (req, res) => {
       }
       loginFailures.delete(loginFailureKey(req, identity));
       const key = [doc.username, doc.user_id, doc.id, doc._id].map(loginKey).join("|");
-      const isHead = /(^|\|)(marcela_admin|admin-owner)(\||$)/.test(key) ||
+      const isHead = /(^|\|)(marcela_admin|marcela_h-admin|admin-owner)(\||$)/.test(key) ||
         (!/(^|\|)(brent_admin|admin-ops|ailore_admin|ailore)(\||$)/.test(key) && loginKey(doc.role) === "owner");
       const accountType = bucket === "admins"
         ? (isHead ? "Head Administrator" : "Administrator")
@@ -2572,6 +2572,32 @@ app.post("/api/stock/claim-order", async (req, res) => {
   } catch (error) {
     if (error && error.code === 11000) res.json({ ok: true, claimed: false });
     else res.status(500).json({ ok: false, error: error.message });
+  }
+});
+
+// The page that won the claim could not take the order out of stock (for example, not enough
+// good pouches yet). The claim is given back so the order is taken later, never skipped and
+// never taken twice. Only a claim that was not used is removed: an order already marked as taken
+// out of stock keeps its claim.
+app.post("/api/stock/release-claim", async (req, res) => {
+  if (!databaseReady(res)) return;
+  const orderNumber = String((req.body && req.body.orderNumber) || "").trim().slice(0, 80);
+  if (!orderNumber) {
+    res.status(400).json({ ok: false, error: "orderNumber required" });
+    return;
+  }
+  try {
+    let orders = [];
+    try { orders = JSON.parse(cache.kreezbyOrders || "[]"); } catch (error) { orders = []; }
+    const order = Array.isArray(orders) ? orders.find((o) => o && (String(o.orderNumber || "") === orderNumber || String(o.poCode || "") === orderNumber)) : null;
+    if (order && (order.inventoryDeducted || order.posStockPosted)) {
+      res.json({ ok: true, released: false });
+      return;
+    }
+    const out = await client.db(DB_NAME).collection("stock_deduction_claims").deleteOne({ _id: orderNumber });
+    res.json({ ok: true, released: out.deletedCount === 1 });
+  } catch (error) {
+    res.status(500).json({ ok: false, error: error.message });
   }
 });
 
@@ -3168,7 +3194,7 @@ async function accountFromToken(token) {
       if (doc) {
         name = doc.name || doc.full_name || doc.username || doc.email || token.id;
         const key = [doc.username, doc.user_id, doc.id, doc._id].map(loginKey).join("|");
-        if (bucket === "admins" && /(^|\|)(marcela_admin|admin-owner)(\||$)/.test(key)) role = "Head Admin";
+        if (bucket === "admins" && /(^|\|)(marcela_admin|marcela_h-admin|admin-owner)(\||$)/.test(key)) role = "Head Admin";
       }
     }
   } catch (error) {

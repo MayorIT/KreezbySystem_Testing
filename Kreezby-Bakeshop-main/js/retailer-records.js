@@ -83,8 +83,46 @@
       '.kz-rr-picker select { min-width: 260px; padding: 6px 8px; }' +
       '.kz-rr-sheets { padding-top: 12px; }' +
       '.kz-rr-sheets-title { margin: 0 0 4px; padding: 0 18px; font-size: 14px; letter-spacing: .04em; text-transform: uppercase; color: #3e2723; }' +
-      '.kz-rr-sheet-note td { font-size: 12px; color: #8d6e63; }';
+      '.kz-rr-sheet-note td { font-size: 12px; color: #8d6e63; }' +
+      '.kz-rr-recon { margin: 12px 0 16px; }' +
+      '.kz-rr-recon h4 { margin: 0 0 8px; font-size: 14px; color: #5d4037; }' +
+      '.kz-rr-recon-note { font-size: 12px; color: #8d6e63; }';
     document.head.appendChild(s);
+  }
+
+  // Sales and collection reconciliation for one shop (all its route-sheet rows):
+  //   Delivered (pouches) = Cons + COD + Staff + Check      Free = F (not charged)
+  //   Pulled out = P.O (unsold or expired pouches taken back; never put back into sellable stock)
+  //   Replaced = R (paid consignment pouches swapped for new ones, no new charge)
+  //   Collected = money received, as written on the sheets
+  //   Still to collect = the Cons pouches of the latest delivery: consignment is paid on the next
+  //   visit, for those pouches minus any pulled out then. COD is paid on the same delivery and
+  //   Check counts as paid in full, so neither leaves a balance.
+  function reconciliationHtml(rows, collected) {
+    var t = { cons: 0, cod: 0, staff: 0, check: 0, f: 0, po: 0, replaced: 0, expired: 0 };
+    rows.forEach(function (r) { Object.keys(t).forEach(function (k) { t[k] += Number(r[k]) || 0; }); });
+    var delivered = t.cons + t.cod + t.staff + t.check;
+    var latest = rows[0] || {};
+    var openCons = Number(latest.cons) || 0;
+    var line = function (label, value, note) {
+      return '<tr><td>' + esc(label) + '</td><td class="num">' + value + '</td><td class="kz-rr-recon-note">' + esc(note) + '</td></tr>';
+    };
+    var pcs = function (n) { return esc(String(n)) + ' ' + (n === 1 ? 'pouch' : 'pouches'); };
+    return '<div class="kz-rr-recon"><h4>Reconciliation (all visits)</h4>' +
+      '<div class="kz-rr-wrap"><table class="kz-rr-table"><thead><tr><th>Item</th><th class="num">Total</th><th>How it is counted</th></tr></thead><tbody>' +
+      line('Delivered', pcs(delivered), 'Cons ' + t.cons + ' + COD ' + t.cod + ' + Staff ' + t.staff + ' + Check ' + t.check) +
+      line('Free', pcs(t.f), 'Given free (F), not charged') +
+      line('Pulled out', pcs(t.po), 'Taken back (P.O); not returned to sellable stock') +
+      (t.expired ? line('Expired (of pulled out)', pcs(t.expired), 'Counted as waste') : '') +
+      line('Replaced', pcs(t.replaced), 'Paid consignment pouches swapped for new ones, no new charge') +
+      line('Collected', money(collected), 'Money received, as written on the route sheets') +
+      line('Still to collect', pcs(openCons), openCons
+        ? 'Consignment of the latest delivery (' + dateLabel(latest.reportDate) + '), paid on the next visit less any pulled out'
+        : 'Nothing on consignment from the latest delivery') +
+      (latest.accountReceivable != null && latest.accountReceivable !== ''
+        ? line('Account receivable (latest sheet)', esc(String(latest.accountReceivable)), 'As written on the ' + dateLabel(latest.reportDate) + ' sheet')
+        : '') +
+      '</tbody></table></div></div>';
   }
 
   function renderRows(host, data, opts) {
@@ -101,6 +139,7 @@
       '<div class="kz-rr-stat">' + (opts.retailer ? 'Last delivery' : 'Last visit') + '<strong>' + dateLabel(rows[0].reportDate) + '</strong></div>' +
       '<div class="kz-rr-stat">Total collected<strong>' + money(total) + '</strong></div>' +
       '</div>';
+    if (!opts.retailer) html += reconciliationHtml(rows, total);
     var cols = opts.retailer ? RETAILER_COLUMNS : COLUMNS;
     if (opts.retailer) cols = cols.filter(function (c) { return rows.some(function (r) { return r[c[0]] != null && r[c[0]] !== ''; }); });
     html += '<div class="kz-rr-wrap"><table class="kz-rr-table"><thead><tr><th>Delivery date</th>' + (opts.retailer ? '' : '<th>Route</th>');

@@ -94,7 +94,7 @@
         var id = normalizeIdentity(identity);
         if (!id) return '';
         if (id === 'brentadmin' || id === 'brentramos' || id === 'adminops') return 'admin-ops';
-        if (id === 'marcelaadmin' || id === 'marcelacriseldaramos' || id === 'criseldaramos' || id === 'adminowner' || id === 'headadmin') return 'admin-owner';
+        if (id === 'marcelahadmin' || id === 'marcelaadmin' || id === 'marcelacriseldaramos' || id === 'criseldaramos' || id === 'adminowner' || id === 'headadmin') return 'admin-owner';
         if (id === 'ailoreadmin' || id === 'ailoreembalzado' || id === 'adminmarketing') return 'ailore';
         return '';
     }
@@ -392,7 +392,7 @@
         var role = String(account.role || '').toLowerCase();
         if (role === 'owner') return true;
         var name = String(account.username || account.id || '').toLowerCase();
-        return name === 'marcela_admin' || name === 'admin-owner';
+        return name === 'marcela_h-admin' || name === 'marcela_admin' || name === 'admin-owner';
     }
 
     function isOwnerAccountId(adminId) {
