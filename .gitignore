@@ -4,3 +4,5 @@ backups/
 reset-*-output.txt
 Claude outputs/
 *.zip
+.vercel
+.env*
