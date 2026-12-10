@@ -1411,3 +1411,24 @@ main.workspace-canvas {
         .data-display-table tbody tr:hover {
             background-color: #f9f9f9;
         }
+
+/* Alerts page: the card grows with its content and the page scrolls (the summary, rules and the
+   alert table were squeezed into one screen-high card, so the table showed only a few rows and the
+   rest could not be scrolled to). */
+#alert-master.panel-data-card,
+#alert-master #alert-list-panel,
+#alert-master #alert-details-panel,
+#alert-master .po-list-body {
+    height: auto !important;
+    max-height: none !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    flex: 0 0 auto !important;
+}
+#alert-master .po-table-scroll-wrap {
+    height: auto !important;
+    max-height: none !important;
+    overflow-x: auto !important;
+    overflow-y: visible !important;
+    flex: 0 0 auto !important;
+}

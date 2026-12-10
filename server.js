@@ -1173,13 +1173,38 @@ function restoreSecrets(key, incoming, writer) {
 
 const ORDER_LIST_KEYS = new Set(["kreezbyOrders", "kreezbyCustomerReceipts", "kreezbyOwnerReceipts"]);
 
+// The data dictionary also holds account rows, customer orders (names and addresses), login
+// history and who recorded each stock movement. Guests, customers and retailers only need its
+// product and stock parts, so those private parts are taken out before it is sent to them.
+const DICTIONARY_PRIVATE_PARTS = ["users", "orders", "audit_logs"];
+function publicDictionary(text) {
+  try {
+    const data = JSON.parse(text);
+    if (!data || typeof data !== "object") return text;
+    DICTIONARY_PRIVATE_PARTS.forEach((part) => { if (part in data) data[part] = []; });
+    ["inventory_transactions", "inventory_transactions_extra"].forEach((part) => {
+      if (!Array.isArray(data[part])) return;
+      data[part] = data[part].map((row) => {
+        if (!row || typeof row !== "object") return row;
+        const copy = Object.assign({}, row);
+        delete copy.by;
+        return copy;
+      });
+    });
+    return JSON.stringify(data);
+  } catch (error) {
+    return "{}";
+  }
+}
+
 function itemsForReader(req, items) {
   const token = requestToken(req);
   const out = {};
   const internal = security.isInternal(token);
   const ids = token && !internal ? ownerIds(req) : null;
   Object.keys(items || {}).forEach((key) => {
-    const value = items[key];
+    let value = items[key];
+    if (!internal && key === "kreezby_data_dictionary_v1" && typeof value === "string") value = publicDictionary(value);
     if (!token) { if (!GUEST_HIDDEN_RE.test(key)) out[key] = value; return; }
     if (!security.canRead(key, token)) return;
     let text = token.bucket === "admins" ? value : stripSecrets(key, value, token);
@@ -2080,6 +2105,19 @@ app.get("/api/accounts", async (req, res) => {
   }
 });
 
+// Longest text accepted for each account field (sign-up and "edit my profile").
+const ACCOUNT_FIELD_LIMITS = { name: 100, fullName: 100, firstName: 60, lastName: 60, middleName: 60, username: 60, email: 254,
+  phone: 30, contact: 30, contactNumber: 30, mobile: 30, address: 300, area: 150, city: 100, barangay: 100, province: 100 };
+function accountFieldTooLong(account) {
+  for (const key of Object.keys(account || {})) {
+    const value = account[key];
+    if (typeof value !== "string") continue;
+    const limit = ACCOUNT_FIELD_LIMITS[key];
+    if (limit && value.length > limit) return key === "fullName" ? "name" : key;
+  }
+  return "";
+}
+
 app.post("/api/accounts", async (req, res) => {
   if (!databaseReady(res)) return;
   try {
@@ -2099,6 +2137,11 @@ app.post("/api/accounts", async (req, res) => {
       // Sign-up and "edit my profile": no role, account type or status from the browser.
       account = security.cleanDeep(Object.assign({}, account || {}));
       ["role", "accountType", "active", "permissions", "head", "isHeadAdmin", "sessionsValidAfter", "password_hash"].forEach((f) => delete account[f]);
+      const tooLong = accountFieldTooLong(account);
+      if (tooLong) {
+        res.status(400).json({ ok: false, error: "The " + tooLong + " entered is too long." });
+        return;
+      }
       if (token && token.bucket === "customers") {
         const mine = req.__kzAccount;
         account.id = String((mine && (mine.id || mine._id)) || token.id);

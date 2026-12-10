@@ -306,6 +306,19 @@
     var PARTNER_SOURCES = ['new_product', 'price_change'];
     var SHOP_AUDIENCES = ['admin', 'head', 'staff'];
 
+    // Customers are only told about a new crinkle flavor, a price change, and the movement of their
+    // own orders. Retailers only carry Chocolate Crinkles, so they get no new-flavor notes: only a
+    // change of the retailer price and their own deliveries. Everything else they do (cart, checkout
+    // steps, profile, favorites, messages, sign-in) is not turned into a notification.
+    var CUSTOMER_ORDER_SOURCES = ['order-status', 'order', 'payment', 'refund'];
+    var RETAILER_ORDER_SOURCES = ['delivery-record'];
+    function partnerAllows(role, item) {
+        var source = String(item && item.source || '');
+        if (role === 'customer') return source === 'new_product' || source === 'price_change' || CUSTOMER_ORDER_SOURCES.indexOf(source) !== -1;
+        if (role === 'retailer') return source === 'retailer_price' || RETAILER_ORDER_SOURCES.indexOf(source) !== -1;
+        return true;
+    }
+
     function isCustomerSeed(item) {
         return CUSTOMER_SEED_TITLES.indexOf(String(item && item.title || '')) !== -1;
     }
@@ -359,6 +372,7 @@
         if (!item) return false;
         var role = portalRole();
         if (role === 'portal') return false;
+        if ((role === 'customer' || role === 'retailer') && !partnerAllows(role, item)) return false;
 
         if (Array.isArray(item.accountIds) && item.accountIds.length) {
             var keys = currentAccountKeys();
@@ -436,6 +450,8 @@
         if (item && item.orderNumber) entry.orderNumber = String(item.orderNumber);
         var role = portalRole();
         var untargeted = !entry.audience && !entry.audiences && !entry.accountIds;
+        // A customer's or retailer's own activity that is not about their orders is not saved.
+        if (untargeted && (role === 'customer' || role === 'retailer') && !partnerAllows(role, entry)) return entry;
         if (untargeted && (role === 'customer' || role === 'retailer') && PARTNER_SOURCES.indexOf(entry.source) === -1) {
             entry.audiences = [role];
             var keys = currentAccountKeys();
@@ -562,6 +578,9 @@
 
     function scanOrders(cursor) {
         var added = false;
+        // "Customer Order Placed" is for the shop portals only.
+        var viewer = portalRole();
+        if (viewer === 'customer' || viewer === 'retailer') return false;
         readJsonList('kreezbyOrders').forEach(function (order) {
             if (!order || !order.orderNumber || cursor.orders[order.orderNumber]) return;
             cursor.orders[order.orderNumber] = true;
@@ -582,9 +601,81 @@
         return changed;
     }
 
+    // ---- Retailer portal: one notification when a delivery to this shop is recorded or changed.
+    var DELIVERY_FIELDS = [['cons', 'Consignment'], ['cod', 'COD'], ['check', 'Check'], ['po', 'Back order (P.O)'],
+        ['replaced', 'Replaced'], ['expired', 'Expired']];
+    function deliverySnapshotKey() {
+        var keys = currentAccountKeys();
+        return 'kzRetailerDeliverySnap:' + (keys[0] || 'retailer');
+    }
+    function deliveryRowKey(r) {
+        return String(r.reportDate || '') + '|' + String(r.sheetId || r.areaLabel || r.source || '');
+    }
+    function deliveryRowSig(r) {
+        return DELIVERY_FIELDS.map(function (f) { return String(r[f[0]] == null ? '' : r[f[0]]); }).join(',') + ',' + String(Number(r.collected) || 0);
+    }
+    function deliveryText(r) {
+        var parts = [];
+        DELIVERY_FIELDS.forEach(function (f) {
+            var v = Number(r[f[0]]);
+            if (v) parts.push(f[1] + ': ' + v + (v === 1 ? ' pouch' : ' pouches'));
+        });
+        var paid = Number(r.collected) || 0;
+        if (paid) parts.push('Collected: \u20b1' + paid.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+        var d = new Date(String(r.reportDate || '') + 'T12:00:00');
+        var label = isNaN(d.getTime()) ? String(r.reportDate || '') : d.toLocaleDateString('en-PH', { year: 'numeric', month: 'short', day: 'numeric' });
+        return 'Delivery on ' + label + (parts.length ? ' \u2014 ' + parts.join(', ') + '.' : '.');
+    }
+    var deliveryBusy = false;
+    var deliveryCheckedAt = 0;
+    function checkRetailerDeliveries() {
+        if (portalRole() !== 'retailer' || deliveryBusy || document.hidden) return;
+        if (Date.now() - deliveryCheckedAt < 15000) return;
+        deliveryCheckedAt = Date.now();
+        var token = String(readSession().token || '');
+        if (!token || typeof fetch !== 'function') return;
+        deliveryBusy = true;
+        fetch('/api/retailer-records', { credentials: 'same-origin', cache: 'no-store', headers: { 'X-Kreezby-Token': token } })
+            .then(function (res) { return res.ok ? res.json() : null; })
+            .then(function (data) {
+                if (!data || !Array.isArray(data.sales)) return;
+                var key = deliverySnapshotKey();
+                var before = readJson(key, null);
+                var now = {};
+                data.sales.forEach(function (r) {
+                    if (r && r.reportDate) now[deliveryRowKey(r)] = deliveryRowSig(r);
+                });
+                writeJson(key, now);
+                if (!before || typeof before !== 'object') return; // first visit: nothing old to announce
+                var ids = currentAccountKeys();
+                data.sales.forEach(function (r) {
+                    if (!r || !r.reportDate) return;
+                    var k = deliveryRowKey(r);
+                    if (before[k] === now[k]) return;
+                    push({
+                        title: before[k] == null ? 'New delivery recorded' : 'Delivery record updated',
+                        description: deliveryText(r),
+                        source: 'delivery-record',
+                        audiences: ['retailer'],
+                        accountIds: ids
+                    });
+                });
+            })
+            .catch(function () {})
+            .then(function () { deliveryBusy = false; });
+    }
+    function wireRetailerDeliveries() {
+        if (portalRole() !== 'retailer') return;
+        setTimeout(checkRetailerDeliveries, 1500);
+        setInterval(checkRetailerDeliveries, 60000);
+        document.addEventListener('visibilitychange', function () { if (!document.hidden) checkRetailerDeliveries(); });
+        document.addEventListener('kreezby:remote-state', checkRetailerDeliveries);
+    }
+
     function init() {
         var cursor = ensureCursor();
         scanStorage(cursor);
+        wireRetailerDeliveries();
 
         window.addEventListener('storage', function (e) {
             if (e.key === STORAGE_KEY) {
