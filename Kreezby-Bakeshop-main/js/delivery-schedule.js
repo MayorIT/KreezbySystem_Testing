@@ -301,7 +301,7 @@
             + '<label>Date<input name="date" type="date" required value="' + esc(todayStamp()) + '"></label>'
             + '<div class="delivery-schedule__shops">'
             + '<div class="delivery-schedule__shops-head"><div><strong>Shops scheduled for this day</strong><span class="delivery-schedule__shops-count"></span></div>'
-            + '<div class="delivery-schedule__shops-tools"><button type="button" class="delivery-schedule__mini" data-shops="all">Select all</button><button type="button" class="delivery-schedule__mini" data-shops="none">Clear</button></div></div>'
+            + '<div class="delivery-schedule__shops-tools"><button type="button" class="delivery-schedule__mini" data-shops="all">Select all</button><button type="button" class="delivery-schedule__mini" data-shops="none">Clear</button><button type="button" class="delivery-schedule__mini" data-shops="toggle" aria-expanded="true">Hide shops</button></div></div>'
             + '<div class="delivery-schedule__shop-grid"></div>'
             + '</div>'
             + '<button class="delivery-schedule__save' + (poShell ? ' btn-call-to-action' : '') + '" type="submit">Set schedule</button>'
@@ -339,6 +339,14 @@
                 if (rows[i] && rows[i].area === area && rows[i].date === date) return rows[i];
             }
             return null;
+        }
+        // Hide or show the shop checkboxes; the choice is remembered in this browser.
+        var toggleBtn = host.querySelector('[data-shops="toggle"]');
+        function showShopGrid(show) {
+            shopGrid.style.display = show ? '' : 'none';
+            toggleBtn.textContent = show ? 'Hide shops' : 'Show shops';
+            toggleBtn.setAttribute('aria-expanded', show ? 'true' : 'false');
+            try { localStorage.setItem('kreezby_ds_shops_hidden', show ? '0' : '1'); } catch (e) { /* storage unavailable */ }
         }
         function countShops() {
             var boxes = shopGrid.querySelectorAll('input[type="checkbox"]');
@@ -382,11 +390,13 @@
         host.querySelector('.delivery-schedule__shops-tools').addEventListener('click', function (event) {
             var b = event.target.closest ? event.target.closest('[data-shops]') : null;
             if (!b) return;
+            if (b.getAttribute('data-shops') === 'toggle') { showShopGrid(shopGrid.style.display === 'none'); return; }
             var on = b.getAttribute('data-shops') === 'all';
             shopGrid.querySelectorAll('input[type="checkbox"]').forEach(function (box) { box.checked = on; });
             countShops();
         });
         paintShops();
+        try { if (localStorage.getItem('kreezby_ds_shops_hidden') === '1') showShopGrid(false); } catch (e) { /* storage unavailable */ }
         loadShops().then(function () { if (document.body.contains(host)) paintShops(pickedShops().map(function (x) { return x.id; }).length ? pickedShops().map(function (x) { return x.id; }) : null); });
 
         function codeButton(row) {
@@ -517,6 +527,7 @@
                 }
                 areaSelect.value = er.area;
                 dateInput.value = er.date;
+                showShopGrid(true);
                 paintShops(Array.isArray(er.shops) ? er.shops.map(function (x) { return x.id; }) : shopsInArea(er.area).map(function (x) { return x.id; }));
                 if (note) { note.hidden = false; note.classList.remove('is-error'); note.textContent = 'Editing ' + er.area + ' on ' + er.date + '. Change the shops, then press Set schedule.'; }
                 if (form.scrollIntoView) form.scrollIntoView({ behavior: 'smooth', block: 'start' });
