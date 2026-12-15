@@ -104,7 +104,9 @@ const RETIRED_ORDER_NUMBERS = new Set(["ORD-2026-1042", "ORD-2026-1038", "ORD-20
 // Orders and receipts are records of what happened: a save never removes one. The incoming
 // list is merged with the stored list (same number = the incoming version wins), so a page
 // that sends an empty or outdated list cannot wipe orders.
-const APPEND_ONLY_LISTS = { kreezbyOrders: "orderNumber", kreezbyCustomerReceipts: "receiptNumber", kreezbyOwnerReceipts: "receiptNumber" };
+const APPEND_ONLY_LISTS = { kreezbyOrders: "orderNumber", kreezbyCustomerReceipts: "receiptNumber", kreezbyOwnerReceipts: "receiptNumber",
+  // An issue report is never lost because a page sent an older copy of the list.
+  "kreezby-issue-reports-v1": "id" };
 
 // A note someone has read stays read: when a page sends an older copy of the notification
 // list (for example while adding a new note), the read marks already saved are kept.
@@ -147,7 +149,9 @@ function keepStoredRecords(key, incoming) {
     stored.forEach((row) => { if (row && row.paymentStatus === "paid" && row.orderNumber) paid.set(String(row.orderNumber), row); });
     next.forEach((row) => {
       const was = row && paid.get(String(row.orderNumber || ""));
-      if (!was || row.paymentStatus === "paid") return;
+      // Moving forward from paid (refund pending, refunded, under review) is allowed; only an
+      // older unpaid copy (awaiting payment, expired, failed, cancelled) is put back to paid.
+      if (!was || row.paymentStatus === "paid" || /^(refund_pending|refunded|under_review)$/.test(String(row.paymentStatus || ""))) return;
       ["paymentStatus", "paymentVerified", "paidAt", "paymongo"].forEach((k) => { if (was[k] !== undefined) row[k] = was[k]; });
       if (row.status === "Awaiting payment" || row.status === "Payment expired") row.status = was.status;
       upgraded = true;
@@ -1474,11 +1478,21 @@ app.use("/api", async (req, res, next) => {
   }
   // Taking a paid order out of stock is done by the shop's pages only.
   if ((req.path === "/stock/claim-order" || req.path === "/stock/release-claim") && !internal) return deny(bucket ? 403 : 401, "Only head admin, admin and staff can update stock.");
+  // Putting a cancelled order's pouches back: the shop, or the customer for their own order.
+  if (req.path === "/stock/claim-restore" && !(internal || bucket === "customers")) return deny(bucket ? 403 : 401, "Please log in.");
+  // Payment audit entries: written by the shop (or a customer cancelling their own order);
+  // read, and refunds checked with PayMongo, by the head admin and admin only.
+  if (req.path === "/payment-audit" && post && !(internal || bucket === "customers")) return deny(bucket ? 403 : 401, "Please log in.");
+  if ((req.path === "/payment-audit" && !post) || /^\/paymongo\/refunds\//.test(req.path)) {
+    if (bucket !== "admins") return deny(bucket ? 403 : 401, "Only the head admin and admin can see payment records.");
+  }
   // The AI outputs (they use the shop's OpenAI credits) are for the head admin.
   if ((req.path === "/management-insight" || req.path === "/product-recommendation") && !security.isHeadAdmin(token)) {
     return deny(bucket ? 403 : 401, "Management Insight and Production Recommendation are for the head admin only.");
   }
   if (req.path === "/route-sheets/delete" && !internal) return deny(bucket ? 403 : 401, "Only head admin, admin and staff can change route sheets.");
+  // Sending an issue report: any signed-in account.
+  if (req.path === "/issue-reports" && !token) return deny(401, "Please log in to send a report.");
   next();
 });
 
@@ -2602,6 +2616,40 @@ app.post("/api/permissions", async (req, res) => {
 
 // A paid order may be taken out of stock by whichever admin/staff page notices it first. This
 // hands out exactly one claim per order, so two open pages can never deduct it twice.
+// Stock claims are handled one at a time on this server and checked against the stock saved in
+// MongoDB, not against the page's own copy (which can be a moment behind another page). Pouches
+// of claims whose order is not yet marked as taken out of stock are counted as already used, so
+// two pages can never give the same last pouches to two different orders.
+let claimQueue = Promise.resolve();
+function withClaimLock(fn) {
+  const run = claimQueue.then(fn, fn);
+  claimQueue = run.catch(() => {});
+  return run;
+}
+
+function goodStockFromDictionary(text) {
+  let data = {};
+  try { data = JSON.parse(text || "{}") || {}; } catch (error) { data = {}; }
+  const onHand = data.product_stock && typeof data.product_stock === "object" ? data.product_stock : {};
+  const good = {};
+  Object.keys(onHand).forEach((id) => { good[id] = Number(onHand[id]) || 0; });
+  (Array.isArray(data.product_batches) ? data.product_batches : []).forEach((b) => {
+    if (!b || b.disposed || b.frozen_remaining == null || !b.product_id) return;
+    good[b.product_id] = (good[b.product_id] || 0) - (Number(b.frozen_remaining) || 0); // expired pouches
+  });
+  Object.keys(good).forEach((id) => { if (good[id] < 0) good[id] = 0; });
+  return good;
+}
+
+function cleanClaimLines(raw) {
+  if (!Array.isArray(raw)) return null;
+  const lines = raw.slice(0, 50).map((l) => ({
+    productId: String((l && l.productId) || "").slice(0, 40),
+    qty: Math.floor(Number(l && l.qty) || 0),
+  })).filter((l) => l.productId && l.qty > 0 && l.qty <= 100000);
+  return lines.length ? lines : null;
+}
+
 app.post("/api/stock/claim-order", async (req, res) => {
   if (!databaseReady(res)) return;
   const orderNumber = String((req.body && req.body.orderNumber) || "").trim().slice(0, 80);
@@ -2609,12 +2657,77 @@ app.post("/api/stock/claim-order", async (req, res) => {
     res.status(400).json({ ok: false, error: "orderNumber required" });
     return;
   }
+  const lines = cleanClaimLines(req.body && req.body.lines);
   try {
-    await client.db(DB_NAME).collection("stock_deduction_claims").insertOne({ _id: orderNumber, at: new Date() });
-    res.json({ ok: true, claimed: true });
+    const out = await withClaimLock(async () => {
+      const claims = client.db(DB_NAME).collection("stock_deduction_claims");
+      if (await claims.findOne({ _id: orderNumber })) return { ok: true, claimed: false };
+      if (lines) {
+        const fresh = await collection().find({ _id: { $in: ["kreezby_data_dictionary_v1", "kreezbyOrders"] } }).toArray();
+        const dictDoc = fresh.find((d) => d._id === "kreezby_data_dictionary_v1");
+        const ordersDoc = fresh.find((d) => d._id === "kreezbyOrders");
+        const good = goodStockFromDictionary(dictDoc && dictDoc.value);
+        let orders = [];
+        try { orders = JSON.parse((ordersDoc && ordersDoc.value) || "[]"); } catch (error) { orders = []; }
+        const deducted = new Set((Array.isArray(orders) ? orders : [])
+          .filter((o) => o && (o.inventoryDeducted || o.posStockPosted)).map((o) => String(o.orderNumber || "")));
+        // Claims still being taken out of stock (claimed in the last 2 minutes, order not yet marked).
+        const recent = await claims.find({ pending: true, at: { $gt: new Date(Date.now() - 2 * 60 * 1000) } }).toArray();
+        const held = {};
+        recent.forEach((c) => {
+          if (deducted.has(String(c._id))) return;
+          (c.lines || []).forEach((l) => { held[l.productId] = (held[l.productId] || 0) + (Number(l.qty) || 0); });
+        });
+        const need = {};
+        lines.forEach((l) => { need[l.productId] = (need[l.productId] || 0) + l.qty; });
+        const short = Object.keys(need).filter((id) => need[id] > (good[id] || 0) - (held[id] || 0))
+          .map((id) => ({ productId: id, need: need[id], available: Math.max(0, (good[id] || 0) - (held[id] || 0)) }));
+        if (short.length) return { ok: true, claimed: false, short };
+      }
+      await claims.insertOne({ _id: orderNumber, at: new Date(), lines: lines || [], pending: !!lines });
+      return { ok: true, claimed: true };
+    });
+    res.json(out);
   } catch (error) {
     if (error && error.code === 11000) res.json({ ok: true, claimed: false });
     else res.status(500).json({ ok: false, error: error.message });
+  }
+});
+
+// Reserved pouches per product, for every page (customer menu included): customer orders that
+// already hold pouches but are not yet taken out of stock (paid QR Ph orders, QR Ph orders still
+// waiting for payment for up to 30 minutes, and cash-on-delivery orders). Only totals per product
+// are returned, never who ordered, so a customer's menu can leave other customers' pouches out.
+function reservedByProduct(ordersText) {
+  let orders = [];
+  try { orders = JSON.parse(ordersText || "[]"); } catch (error) { orders = []; }
+  const byName = {};
+  const now = Date.now();
+  (Array.isArray(orders) ? orders : []).forEach((o) => {
+    if (!o || o.inventoryDeducted || o.posStockPosted) return;
+    if (/cancel|return|reject|fail|expire|refund|review/i.test(String(o.status || ""))) return;
+    if (/cancel|fail|expire|refund|review/i.test(String(o.paymentStatus || ""))) return;
+    const cod = /^(cod|cash|cash_on_delivery|cashondelivery)$/i.test(String(o.paymentMethod || o.payment || ""));
+    const waiting = o.paymentStatus === "awaiting_payment" && now - Date.parse(o.date || 0) < 30 * 60 * 1000;
+    if (o.paymentStatus !== "paid" && !waiting && !cod) return;
+    Object.values(o.items || {}).forEach((it) => {
+      const name = String((it && it.name) || "").trim().toLowerCase();
+      const qty = Number(it && it.qty) || 0;
+      if (name && qty > 0) byName[name] = (byName[name] || 0) + qty;
+    });
+  });
+  return byName;
+}
+
+app.get("/api/stock/reserved", async (req, res) => {
+  if (!databaseReady(res)) return;
+  try {
+    const doc = await collection().findOne({ _id: "kreezbyOrders" });
+    if (doc && typeof doc.value === "string") cache.kreezbyOrders = doc.value;
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ ok: true, byName: reservedByProduct(cache.kreezbyOrders) });
+  } catch (error) {
+    res.status(500).json({ ok: false, error: error.message });
   }
 });
 
@@ -2639,6 +2752,172 @@ app.post("/api/stock/release-claim", async (req, res) => {
     }
     const out = await client.db(DB_NAME).collection("stock_deduction_claims").deleteOne({ _id: orderNumber });
     res.json({ ok: true, released: out.deletedCount === 1 });
+  } catch (error) {
+    res.status(500).json({ ok: false, error: error.message });
+  }
+});
+
+// Reads the order from MongoDB (this server's cache can be a moment behind another instance).
+async function findCachedOrder(orderNumber) {
+  try {
+    const doc = await collection().findOne({ _id: "kreezbyOrders" });
+    if (doc && typeof doc.value === "string") cache.kreezbyOrders = doc.value;
+  } catch (error) { /* use the cached copy */ }
+  let orders = [];
+  try { orders = JSON.parse(cache.kreezbyOrders || "[]"); } catch (error) { orders = []; }
+  if (!Array.isArray(orders)) return null;
+  return orders.find((o) => o && (String(o.orderNumber || "") === orderNumber || String(o.poCode || "") === orderNumber)) || null;
+}
+
+// A cancelled order's pouches go back to stock only once. The customer and the shop (or two
+// shop pages) can cancel the same order at the same moment; the first page to claim the return
+// puts the pouches back, and every other page only marks the order as cancelled.
+app.post("/api/stock/claim-restore", async (req, res) => {
+  if (!databaseReady(res)) return;
+  const orderNumber = String((req.body && req.body.orderNumber) || "").trim().slice(0, 80);
+  if (!orderNumber) {
+    res.status(400).json({ ok: false, error: "orderNumber required" });
+    return;
+  }
+  const token = requestToken(req);
+  if (!security.isInternal(token)) {
+    const order = await findCachedOrder(orderNumber);
+    if (!order || !ownerIds(req).has(String(order.customerId || ""))) {
+      res.status(404).json({ ok: false, error: "Order not found." });
+      return;
+    }
+  }
+  try {
+    await client.db(DB_NAME).collection("stock_deduction_claims").insertOne({
+      _id: "restore:" + orderNumber,
+      at: new Date(),
+      by: token ? String(token.bucket) + ":" + String(token.id) : "",
+    });
+    res.json({ ok: true, claimed: true });
+  } catch (error) {
+    if (error && error.code === 11000) res.json({ ok: true, claimed: false });
+    else res.status(500).json({ ok: false, error: error.message });
+  }
+});
+
+// ---- Issue reports from customers and retailers -------------------------------------------------
+// Their pages cannot read the shared report list (it holds other people's details), so a report
+// is added here on the server: it is appended to the list the head admin reads, never written over.
+const ISSUE_REPORT_KEY = "kreezby-issue-reports-v1";
+const ISSUE_ROLES = { customers: "Customer", retailers: "Retailer", staff: "Staff", admins: "Admin" };
+app.post("/api/issue-reports", async (req, res) => {
+  if (!databaseReady(res)) return;
+  const token = requestToken(req);
+  const input = security.cleanDeep((req.body && req.body.report) || {});
+  const text = (v, max) => String(v == null ? "" : v).replace(/\s+/g, " ").trim().slice(0, max);
+  const description = String(input.description == null ? "" : input.description).trim().slice(0, 2000);
+  const issueType = text(input.issueType, 60);
+  if (!issueType || description.length < 5) {
+    res.status(400).json({ ok: false, error: "Choose the issue type and describe the issue." });
+    return;
+  }
+  const account = req.__kzAccount || {};
+  const accountName = text(account.name || account.username || "", 80);
+  const report = {
+    id: "ISS-" + Date.now() + "-" + crypto.randomBytes(2).toString("hex"),
+    role: ISSUE_ROLES[token.bucket] || "User",
+    submittedBy: text(input.submittedBy, 80) || accountName || "Unknown",
+    accountName,
+    accountId: String(token.id),
+    contact: text(input.contact, 120),
+    issueType,
+    reference: text(input.reference, 80) || "\u2014",
+    description,
+    notes: String(input.notes == null ? "" : input.notes).trim().slice(0, 1000),
+    attachmentName: text(input.attachmentName, 120),
+    priority: "Normal",
+    status: "New",
+    submittedAt: new Date().toISOString(),
+  };
+  try {
+    const col = collection();
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const row = await col.findOne({ _id: ISSUE_REPORT_KEY });
+      const curText = row && typeof row.value === "string" ? row.value : null;
+      let list = [];
+      try { list = curText ? JSON.parse(curText) : []; } catch (e) { list = []; }
+      if (!Array.isArray(list)) list = [];
+      list.unshift(report);
+      const value = JSON.stringify(list);
+      const filter = curText == null ? { _id: ISSUE_REPORT_KEY } : { _id: ISSUE_REPORT_KEY, value: curText };
+      let result;
+      try {
+        result = await col.updateOne(filter, { $set: { value, updatedAt: new Date() } }, { upsert: curText == null });
+      } catch (error) {
+        if (error && error.code === 11000) continue;
+        throw error;
+      }
+      if (!(result.matchedCount || result.upsertedCount)) continue;
+      cache[ISSUE_REPORT_KEY] = value;
+      cacheTouched[ISSUE_REPORT_KEY] = Date.now();
+      // Open head admin pages pick the new report up at once.
+      stateVersion = Date.now();
+      await col.updateOne({ _id: "state_meta" }, { $set: { value: String(stateVersion) } }, { upsert: true });
+      res.json({ ok: true, report: { id: report.id, status: report.status, submittedAt: report.submittedAt } });
+      return;
+    }
+    res.status(409).json({ ok: false, error: "The report could not be saved. Please try again." });
+  } catch (error) {
+    res.status(500).json({ ok: false, error: error.message });
+  }
+});
+
+// ---- Payment audit log -------------------------------------------------------------------------
+// Cancellations and refunds are written to payment_events, next to the PayMongo events, with the
+// order, amount, reference, status, date and the account that recorded it (taken from the
+// session, not from what the page sends).
+const AUDIT_TYPES = new Set(["order_cancelled", "refund_recorded", "refund_pending"]);
+app.post("/api/payment-audit", async (req, res) => {
+  if (!databaseReady(res)) return;
+  const body = req.body || {};
+  const type = String(body.type || "");
+  const orderNumber = String(body.orderNumber || "").trim().slice(0, 80);
+  if (!AUDIT_TYPES.has(type) || !orderNumber) {
+    res.status(400).json({ ok: false, error: "type and orderNumber required" });
+    return;
+  }
+  const token = requestToken(req);
+  const order = await findCachedOrder(orderNumber);
+  if (!security.isInternal(token)) {
+    // A customer may only log the cancellation of their own order.
+    if (type !== "order_cancelled" || !order || !ownerIds(req).has(String(order.customerId || ""))) {
+      res.status(404).json({ ok: false, error: "Order not found." });
+      return;
+    }
+  }
+  const account = req.__kzAccount || {};
+  const amount = Number(body.amount);
+  await logPaymentEvent({
+    source: "shop",
+    type,
+    orderNumber,
+    paymentMethod: order ? String(order.paymentMethod || "") : "",
+    paymentIntentId: order && order.paymongo ? String(order.paymongo.paymentIntentId || "") : "",
+    amount: Number.isFinite(amount) ? Math.round(amount * 100) / 100 : undefined,
+    reference: security.cleanText(String(body.reference || "")).slice(0, 120),
+    status: security.cleanText(String(body.status || "")).slice(0, 40),
+    note: security.cleanText(String(body.note || "")).slice(0, 300),
+    recordedBy: String(account.name || account.username || (token && token.bucket) || ""),
+    recordedByAccount: token ? String(token.bucket) + ":" + String(token.id) : "",
+  });
+  res.json({ ok: true });
+});
+
+// Head admin / admin: the latest payment events (PayMongo events, cancellations and refunds).
+app.get("/api/payment-audit", async (req, res) => {
+  if (!databaseReady(res)) return;
+  try {
+    const filter = {};
+    const orderNumber = String((req.query && req.query.orderNumber) || "").trim().slice(0, 80);
+    if (orderNumber) filter.orderNumber = orderNumber;
+    const events = await client.db(DB_NAME).collection("payment_events").find(filter, { projection: { _id: 0 } })
+      .sort({ at: -1 }).limit(200).toArray();
+    res.json({ ok: true, events });
   } catch (error) {
     res.status(500).json({ ok: false, error: error.message });
   }
@@ -3994,6 +4273,38 @@ app.get("/api/paymongo/payment-intents/:id", async (req, res) => {
       } catch (error) { /* the page still updates */ }
     }
     res.json(Object.assign({ ok: true }, info));
+  } catch (error) {
+    res.status(error.status && error.status < 500 ? error.status : 502).json({
+      ok: false,
+      error: error.message || "PayMongo could not be checked.",
+    });
+  }
+});
+
+// Head admin / admin: the real status of a PayMongo refund (ref_...), so an order is marked
+// "Refunded" only when PayMongo says the refund succeeded (pending, processing or failed refunds
+// are not counted as refunded).
+app.get("/api/paymongo/refunds/:id", async (req, res) => {
+  if (!/^sk_(test|live)_/.test(paymongoSecret())) {
+    res.status(503).json({ ok: false, error: "PayMongo is not configured." });
+    return;
+  }
+  if (!/^ref_[A-Za-z0-9]+$/.test(req.params.id || "")) {
+    res.status(400).json({ ok: false, error: "A PayMongo refund ID starts with ref_." });
+    return;
+  }
+  try {
+    const payload = await paymongoRequest("GET", "/refunds/" + req.params.id);
+    const data = (payload && payload.data) || {};
+    const attrs = data.attributes || {};
+    res.json({
+      ok: true,
+      id: String(data.id || req.params.id),
+      status: String(attrs.status || ""),
+      amount: attrs.amount != null ? Number(attrs.amount) / 100 : null,
+      paymentId: String(attrs.payment_id || ""),
+      livemode: attrs.livemode === true,
+    });
   } catch (error) {
     res.status(error.status && error.status < 500 ? error.status : 502).json({
       ok: false,

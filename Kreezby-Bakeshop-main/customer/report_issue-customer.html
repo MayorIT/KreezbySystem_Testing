@@ -177,7 +177,7 @@
     </div>
 </main>
 
-<script src="../js/kreezby-issue-reports.js?v=20260924c"></script>
+<script src="../js/kreezby-issue-reports.js?v=20261215iss2"></script>
 <script src="../js/expanding-tabs.js?v=20260925sm"></script>
 <script>
 (function () {
@@ -188,7 +188,6 @@
     var fileInput = document.getElementById('customer-attachment');
     var fileLabel = document.getElementById('customer-attachment-label');
     var chips = document.querySelectorAll('.report-highlight-chip');
-    var STORAGE_KEY = 'kreezbyCustomerIssueReports';
 
     function showStatus(message, isError) {
         if (!statusEl) return;
@@ -233,54 +232,54 @@
                 return;
             }
 
-            var reports = [];
-            try {
-                reports = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
-                if (!Array.isArray(reports)) reports = [];
-            } catch (err) {
-                reports = [];
-            }
-
             var file = fileInput && fileInput.files && fileInput.files[0];
             var report = {
-                id: 'ISS-' + Date.now(),
                 fullName: document.getElementById('customer-name').value.trim(),
                 contact: document.getElementById('customer-contact').value.trim(),
                 orderNumber: document.getElementById('customer-order').value.trim(),
                 issueType: typeSelect.value,
                 description: document.getElementById('customer-description').value.trim(),
                 notes: document.getElementById('customer-notes').value.trim(),
-                attachmentName: file ? file.name : '',
-                submittedAt: new Date().toISOString()
+                attachmentName: file ? file.name : ''
             };
-            reports.unshift(report);
-            localStorage.setItem(STORAGE_KEY, JSON.stringify(reports));
-            if (window.KreezbyIssueReports) {
-                KreezbyIssueReports.add({
-                    id: report.id,
-                    role: 'Customer',
-                    submittedBy: report.fullName,
-                    contact: report.contact,
-                    issueType: report.issueType,
-                    reference: report.orderNumber,
-                    description: report.description,
-                    notes: report.notes,
-                    attachmentName: report.attachmentName,
-                    status: 'New',
-                    submittedAt: report.submittedAt
-                });
+            if (!window.KreezbyIssueReports) {
+                showStatus('The report form is still loading. Please try again.', true);
+                return;
             }
-
-            form.hidden = true;
-            if (success) {
-                success.hidden = false;
-                var copy = document.getElementById('customer-report-success-copy');
-                if (copy) {
-                    copy.textContent = 'Report ' + report.id + ' for order ' + report.orderNumber +
-                        ' is saved. Continue in Help Center for follow-up.';
+            // The report goes to the head admin's Issue Reports on the server; the thank-you
+            // message shows only after the server has saved it.
+            var submitBtn = document.getElementById('customer-report-submit');
+            if (submitBtn) submitBtn.disabled = true;
+            showStatus('Sending your report…');
+            KreezbyIssueReports.add({
+                role: 'Customer',
+                submittedBy: report.fullName,
+                contact: report.contact,
+                issueType: report.issueType,
+                reference: report.orderNumber,
+                description: report.description,
+                notes: report.notes,
+                attachmentName: report.attachmentName,
+                status: 'New'
+            }, function (ok, saved) {
+                if (submitBtn) submitBtn.disabled = false;
+                if (!ok) {
+                    showStatus((saved && saved.error) || 'The report could not be sent. Please try again.', true);
+                    return;
                 }
-                success.scrollIntoView({ behavior: 'smooth', block: 'start' });
-            }
+                showStatus('');
+                form.hidden = true;
+                if (success) {
+                    success.hidden = false;
+                    var copy = document.getElementById('customer-report-success-copy');
+                    if (copy) {
+                        copy.textContent = 'Report ' + (saved && saved.id ? saved.id : '') +
+                            (report.orderNumber ? ' for order ' + report.orderNumber : '') +
+                            ' was sent. Continue in Help Center for follow-up.';
+                    }
+                    success.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }
+            });
         });
 
         form.addEventListener('reset', function () {

@@ -668,6 +668,10 @@
                 ? '<div class="order-tracking-form-group"><label>Refund</label><div class="order-tracking-readonly-field ot-wrap-field">' +
                     escapeHtml(refundText(order)) + '</div></div>'
                 : '') +
+            (order.stockShort && !order.inventoryDeducted
+                ? '<div class="order-tracking-form-group"><label>Stock</label><div class="order-tracking-readonly-field ot-wrap-field">Waiting for stock: ' +
+                    escapeHtml(order.stockShort.reason || '') + ' The pouches stay reserved for this paid order.</div></div>'
+                : '') +
             '<div class="order-tracking-form-group">' +
                 '<label for="ot-status">Order status</label>' +
                 (order.status === 'Cancelled'
@@ -786,6 +790,9 @@
         if (r.status === 'refunded') {
             return 'Refunded ' + peso(r.amount) + (r.reference ? ' · Ref ' + r.reference : '') + (r.refundedAt ? ' · ' + formatDate(r.refundedAt) : '') + (r.refundedBy ? ' · by ' + r.refundedBy : '');
         }
+        if (r.reference && r.gatewayStatus === 'pending') {
+            return 'Pending: ' + peso(r.amount) + ' · PayMongo refund ' + r.reference + ' is still being processed';
+        }
         return 'Pending: ' + peso(r.amount) + ' to return to the customer';
     }
 
@@ -830,10 +837,61 @@
     function withDictionary(done) {
         if (window.KreezbyDictionary) { done(window.KreezbyDictionary); return; }
         var tag = document.createElement('script');
-        tag.src = '../js/kreezby-data-dictionary.js?v=20261120deliv';
+        tag.src = '../js/kreezby-data-dictionary.js?v=20261215claim';
         tag.onload = function () { done(window.KreezbyDictionary); };
         tag.onerror = function () { done(null); };
         document.body.appendChild(tag);
+    }
+
+    // ---- Server calls (the session token is added by the sync layer) ----
+    function postJson(url, body, done) {
+        try {
+            var xhr = new XMLHttpRequest();
+            xhr.open('POST', url, true);
+            xhr.setRequestHeader('Content-Type', 'application/json');
+            xhr.timeout = 15000;
+            xhr.onload = function () {
+                var data = {};
+                try { data = JSON.parse(xhr.responseText || '{}') || {}; } catch (e) { data = {}; }
+                if (done) done(xhr.status === 200 && !!data.ok, data, xhr.status);
+            };
+            xhr.onerror = xhr.ontimeout = function () { if (done) done(false, {}, 0); };
+            xhr.send(JSON.stringify(body || {}));
+        } catch (e) { if (done) done(false, {}, 0); }
+    }
+
+    function getJson(url, done) {
+        try {
+            var xhr = new XMLHttpRequest();
+            xhr.open('GET', url, true);
+            xhr.timeout = 15000;
+            xhr.onload = function () {
+                var data = {};
+                try { data = JSON.parse(xhr.responseText || '{}') || {}; } catch (e) { data = {}; }
+                done(xhr.status === 200 && !!data.ok, data, xhr.status);
+            };
+            xhr.onerror = xhr.ontimeout = function () { done(false, {}, 0); };
+            xhr.send();
+        } catch (e) { done(false, {}, 0); }
+    }
+
+    // Payment audit log: every cancellation and refund is also written on the server
+    // (payment_events) with the amount, reference, status, date and the signed-in account.
+    function auditPayment(type, order, extra) {
+        postJson('/api/payment-audit', Object.assign({ type: type, orderNumber: order.orderNumber }, extra || {}));
+    }
+
+    // A cancelled order's pouches go back to stock once. The customer and the shop can cancel
+    // at the same moment: the Inventory script asks the server for the order's return claim and
+    // only the page that wins it puts the pouches back (then it marks the order stockReturned).
+    function restoreOrderStock(root, order) {
+        withDictionary(function (dict) {
+            if (dict && typeof dict.restoreCancelledOrders === 'function') {
+                dict.restoreCancelledOrders();
+                return;
+            }
+            showToast(root, 'The Inventory is still loading. The pouches of ' + order.orderNumber + ' go back to stock once it is ready.');
+        });
     }
 
     function cancelOrderByAdmin(root, orderNumber) {
@@ -873,9 +931,8 @@
             order.paymongo = Object.assign({}, order.paymongo, { status: received > 0 ? order.paymongo.status : 'cancelled' });
             delete order.paymongo.qrImage;
         }
-        order.inventoryDeducted = false;
-        order.posStockPosted = false;
-        order.stockReturned = wasDeducted;
+        // inventoryDeducted stays as it is: the pouches are put back by restoreOrderStock below
+        // (once, through the server's claim), which then clears it and sets stockReturned.
         orders[idx] = order;
         saveOrders(orders);
         mirrorPurchaseOrder(order);
@@ -884,8 +941,7 @@
             Object.keys(po).forEach(function (code) {
                 var row = po[code];
                 if (row && (code === orderNumber || row.shopOrderNumber === orderNumber || code === order.poCode)) {
-                    row.inventoryDeducted = false;
-                    row.posStockPosted = false;
+                    row.status = 'Cancelled';
                 }
             });
             localStorage.setItem('kreezby-po-orders-v1', JSON.stringify(po));
@@ -893,15 +949,12 @@
         markReceipts(orderNumber, received > 0 ? 'Refund pending' : 'Cancelled');
         addOrderNote('n-cancel-' + orderNumber, 'Order cancelled',
             'Order ' + orderNumber + ' was cancelled by ' + order.cancelledBy + '. Reason: ' + reason + (received ? ' Refund pending: ' + peso(received) + '.' : ''));
-        if (wasDeducted) {
-            withDictionary(function (dict) {
-                if (!dict || typeof dict.undoSale !== 'function') return;
-                Object.keys(order.items || {}).forEach(function (key) {
-                    var item = order.items[key];
-                    if (item && item.name) dict.undoSale(item.name, item.qty, String(order.date || '').slice(0, 10));
-                });
-            });
-        }
+        if (wasDeducted) restoreOrderStock(root, order);
+        auditPayment(received > 0 ? 'refund_pending' : 'order_cancelled', order, {
+            amount: received || orderTotalAmount(order),
+            status: order.paymentStatus,
+            note: 'Cancelled: ' + reason
+        });
         renderTable(root, orderNumber);
         renderDetail(root, orderNumber);
         showToast(root, orderNumber + ' was cancelled.' + (received ? ' Refund pending.' : ''));
@@ -925,13 +978,62 @@
             showToast(root, 'The refund must be more than ₱0 and not more than ' + peso(owed) + '.');
             return;
         }
+        // A PayMongo refund (ref_...) is checked with PayMongo first: the order is marked
+        // "Refunded" only when PayMongo says the refund succeeded. A refund still pending or
+        // processing keeps the order at "Refund pending"; a failed refund is not recorded.
+        if (/^ref_[A-Za-z0-9]+$/.test(reference)) {
+            showToast(root, 'Checking the refund with PayMongo…');
+            getJson('/api/paymongo/refunds/' + encodeURIComponent(reference), function (ok, data) {
+                if (!ok) {
+                    showToast(root, (data && data.error) || 'PayMongo could not be checked. The refund was not recorded; try again.');
+                    return;
+                }
+                var paidId = order.paymongo && order.paymongo.paymentId;
+                if (paidId && data.paymentId && data.paymentId !== paidId) {
+                    showToast(root, 'Refund ' + reference + ' belongs to another payment. The refund was not recorded.');
+                    return;
+                }
+                var status = String(data.status || '').toLowerCase();
+                if (status === 'failed') {
+                    auditPayment('refund_pending', order, { amount: amount, reference: reference, status: 'failed', note: 'PayMongo refund failed' });
+                    showToast(root, 'PayMongo says refund ' + reference + ' failed. The order stays "Refund pending".');
+                    return;
+                }
+                var paidBack = data.amount != null ? Math.round(Number(data.amount) * 100) / 100 : amount;
+                saveRefund(root, orderNumber, paidBack, owed, reference, status === 'succeeded' ? 'refunded' : 'pending', 'paymongo');
+            });
+            return;
+        }
+        // Returned another way (GCash or bank transfer outside PayMongo): the reference typed by
+        // the head admin or admin is the proof, and it is kept in the audit log.
+        saveRefund(root, orderNumber, amount, owed, reference, 'refunded', 'manual');
+    }
+
+    function saveRefund(root, orderNumber, amount, owed, reference, outcome, method) {
+        var orders = loadOrders();
+        var idx = orders.findIndex(function (o) { return o && o.orderNumber === orderNumber; });
+        if (idx < 0) return;
+        var order = orders[idx];
+        if (order.paymentStatus !== 'refund_pending' || !order.refund) return;
         var now = new Date().toISOString();
-        order.refund = Object.assign({}, order.refund, { status: 'refunded', amount: amount, expected: owed, reference: reference, refundedAt: now, refundedBy: actorName() });
+        if (outcome !== 'refunded') {
+            // PayMongo has the refund but has not finished it: keep "Refund pending".
+            order.refund = Object.assign({}, order.refund, { status: 'pending', reference: reference, method: method, checkedAt: now, checkedBy: actorName(), gatewayStatus: 'pending' });
+            orders[idx] = order;
+            saveOrders(orders);
+            auditPayment('refund_pending', order, { amount: amount, reference: reference, status: 'pending', note: 'PayMongo refund not finished yet' });
+            renderTable(root, orderNumber);
+            renderDetail(root, orderNumber);
+            showToast(root, 'PayMongo refund ' + reference + ' is still being processed. The order stays "Refund pending"; record it again once it succeeds.');
+            return;
+        }
+        order.refund = Object.assign({}, order.refund, { status: 'refunded', amount: amount, expected: owed, reference: reference, method: method, refundedAt: now, refundedBy: actorName() });
         order.paymentStatus = 'refunded';
         order.statusUpdatedAt = now;
         orders[idx] = order;
         saveOrders(orders);
         markReceipts(orderNumber, 'Refunded');
+        auditPayment('refund_recorded', order, { amount: amount, reference: reference, status: method === 'paymongo' ? 'succeeded (PayMongo)' : 'refunded (manual)' });
         addOrderNote('n-refund-' + orderNumber, 'Refund recorded',
             peso(amount) + ' was refunded for cancelled order ' + orderNumber + ' (ref ' + reference + ').' + (amount < owed - 0.009 ? ' Less than the ' + peso(owed) + ' paid.' : ''));
         renderTable(root, orderNumber);

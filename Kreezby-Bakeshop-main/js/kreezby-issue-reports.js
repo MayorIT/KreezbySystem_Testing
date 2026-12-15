@@ -85,13 +85,36 @@
         return list;
     }
 
+    // Head admin, admin and staff keep the shared report list. Customers and retailers cannot read
+    // it (it holds other people's details), so their reports are sent to the server instead.
+    function isShopAccount() {
+        var bucket = ROLE_BUCKETS[readSession().accountType];
+        return bucket === 'admins' || bucket === 'staff';
+    }
+
     function list() {
         var rows = importLegacyCustomerReports(readRaw().map(normalize).filter(Boolean));
         rows.sort(function (a, b) {
             return String(b.submittedAt).localeCompare(String(a.submittedAt));
         });
-        writeRaw(rows);
+        if (isShopAccount()) writeRaw(rows);
         return clone(rows);
+    }
+
+    function sendToServer(entry, done) {
+        var xhr = new XMLHttpRequest();
+        xhr.open('POST', '/api/issue-reports', true);
+        xhr.setRequestHeader('Content-Type', 'application/json');
+        // The sign-in token is added by kreezby-db-sync.js; adding it here too would send it twice.
+        xhr.timeout = 15000;
+        xhr.onload = function () {
+            var body = {};
+            try { body = JSON.parse(xhr.responseText || '{}') || {}; } catch (e) { body = {}; }
+            if (xhr.status === 200 && body.ok) done(true, body.report || {});
+            else done(false, { error: body.error || 'The report could not be sent. Please try again.' });
+        };
+        xhr.onerror = xhr.ontimeout = function () { done(false, { error: 'Could not reach the server. Check your connection and try again.' }); };
+        xhr.send(JSON.stringify({ report: entry }));
     }
 
     // ---- Who is reporting: always the signed-in account, never a typed or made-up name ----
@@ -185,7 +208,9 @@
         else fillReportForm();
     }
 
-    function add(entry) {
+    // done(ok, info) is called once the report is saved (customers and retailers: on the server).
+    function add(entry, done) {
+        done = typeof done === 'function' ? done : function () {};
         // Whoever is signed in is the reporter, whatever was typed in the form.
         var reporter = currentReporter();
         if (reporter && entry && typeof entry === 'object') {
@@ -197,9 +222,17 @@
             if (reporter.contact) entry.contact = reporter.contact;
         }
         var report = normalize(entry);
+        if (!isShopAccount()) {
+            sendToServer(report, function (ok, info) {
+                if (ok && info && info.id) report.id = info.id;
+                done(ok, ok ? clone(report) : info);
+            });
+            return clone(report);
+        }
         var rows = list();
         rows.unshift(report);
         writeRaw(rows);
+        done(true, clone(report));
         return clone(report);
     }
 

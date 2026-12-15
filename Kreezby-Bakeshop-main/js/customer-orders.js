@@ -229,7 +229,7 @@
     function ensureDictionary(done) {
         if (window.KreezbyDictionary) { done(); return; }
         var tag = document.createElement('script');
-        tag.src = '../js/kreezby-data-dictionary.js?v=20261027stock1';
+        tag.src = '../js/kreezby-data-dictionary.js?v=20261215claim';
         tag.onload = done;
         tag.onerror = done;
         document.body.appendChild(tag);
@@ -279,17 +279,21 @@
                 localStorage.setItem('kreezbyNotifications', JSON.stringify(notes));
             }
         } catch (e) { /* optional */ }
-        // Put the stock back if this order had already taken it.
-        if (wasDeducted) {
-            ensureDictionary(function () {
-                var dict = window.KreezbyDictionary;
-                if (!dict || typeof dict.undoSale !== 'function') return;
-                Object.keys(order.items || {}).forEach(function (key) {
-                    var item = order.items[key];
-                    if (item && item.name) dict.undoSale(item.name, item.qty, String(order.date || '').slice(0, 10));
-                });
-            });
-        }
+        // The pouches this order had already taken go back to stock on the shop's side: the
+        // head admin, admin and staff pages see the cancelled order and put them back once
+        // (the server lets only one page do it). A customer's page cannot change the Inventory.
+        // The cancellation is also written to the payment audit log on the server.
+        try {
+            var audit = new XMLHttpRequest();
+            audit.open('POST', '/api/payment-audit', true);
+            audit.setRequestHeader('Content-Type', 'application/json');
+            audit.send(JSON.stringify({
+                type: 'order_cancelled',
+                orderNumber: orderNumber,
+                status: order.paymentStatus,
+                note: 'Cancelled by the customer' + (wasDeducted ? '; pouches returned to stock by the shop' : '')
+            }));
+        } catch (e) { /* the order is still cancelled */ }
         try { sessionStorage.removeItem('kreezbyPaymongoCheckout'); } catch (e) { /* optional */ }
         document.dispatchEvent(new CustomEvent('kreezby-orders-updated'));
         if (document.getElementById('orders-detail-view') && currentDetailOrder === orderNumber) showOrderDetail(orderNumber);

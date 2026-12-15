@@ -1027,8 +1027,8 @@
     }
 
     // Splits what is on hand into batches, newest first kept apart from older stock.
-    // Sales take the oldest GOOD stock first (first-expiry, first-out), so the pouches still on
-    // hand belong to the newest batches. Once a batch passes its expiry date, the pouches it still
+    // Sales take stock from the batch that was added first (first-in, first-out, by the date the
+    // batch was added), so the pouches still on hand belong to the newest batches. Once a batch passes its expiry date, the pouches it still
     // has are frozen (saved as frozen_remaining): they stay counted as expired stock until they are
     // disposed of, and no sale can take them.
     function batchExpired(b) {
@@ -1082,6 +1082,37 @@
             });
         });
         if (changed) { saved.product_batches = batches; writeState(saved); }
+    }
+
+    // Reserved stock: pouches of customer orders that are not taken out of stock yet but already
+    // hold them, so they cannot be sold to someone else (POS or another customer):
+    //  - paid QR Ph orders waiting for their deduction,
+    //  - QR Ph orders waiting for payment while their QR code can still be paid (30 minutes),
+    //  - cash-on-delivery orders placed but not yet taken out of stock by the shop's pages.
+    // Available stock = good (non-expired) pouches on hand − reserved pouches.
+    function isCodOrder(order) {
+        return /^(cod|cash|cash_on_delivery|cashondelivery)$/i.test(String(order.paymentMethod || order.payment || ''));
+    }
+
+    function reservedStock(productName) {
+        var id = productId(productName);
+        if (!id) return 0;
+        var orders = readJson('kreezbyOrders', []);
+        if (!Array.isArray(orders)) return 0;
+        var now = Date.now();
+        var total = 0;
+        orders.forEach(function (order) {
+            if (!order || order.inventoryDeducted || order.posStockPosted) return;
+            if (/cancel|return|reject|fail|expire|refund|review/i.test(String(order.status || ''))) return;
+            if (/cancel|fail|expire|refund|review/i.test(String(order.paymentStatus || ''))) return;
+            var waiting = order.paymentStatus === 'awaiting_payment' && (now - Date.parse(order.date || 0)) < 30 * 60 * 1000;
+            if (order.paymentStatus !== 'paid' && !waiting && !isCodOrder(order)) return;
+            Object.keys(order.items || {}).forEach(function (key) {
+                var item = order.items[key];
+                if (item && productId(item.name) === id) total += Number(item.qty) || 0;
+            });
+        });
+        return total;
     }
 
     // Pouches that may be sold now: on hand minus expired pouches waiting to be disposed of.
@@ -2106,7 +2137,7 @@
         },
         sellableStock: sellableStock,
         postOrderStock: postOrderStock,
-        claimOrderDeduction: function (orderNumber, done) { claimOrderDeduction(orderNumber, done); },
+        claimOrderDeduction: function (orderNumber, done, lines) { claimOrderDeduction(orderNumber, done, lines); },
         releaseOrderClaim: function (orderNumber) { releaseOrderClaim(orderNumber); },
         recordRetailerReturn: recordRetailerReturn,
         disposeExpiredBatch: disposeExpiredBatch,
@@ -2131,46 +2162,121 @@
         staffInventoryAlerts: staffInventoryAlerts,
         salesTransactions: salesTransactions,
         insightSnapshot: insightSnapshot,
-        productRecommendationSnapshot: productRecommendationSnapshot
+        productRecommendationSnapshot: productRecommendationSnapshot,
+        reservedStock: function (name) { return reservedStock(name); },
+        restoreCancelledOrders: function () { restoreCancelledOrders(); }
     };
 
     // A QR Ph order paid in GCash can be confirmed on the server while the customer is away
     // from the checkout page. Admin and staff pages take its items out of stock once.
+    // Paid orders are handled one at a time, the earliest payment first, so when two customers
+    // pay for the same last pouches the one who paid first gets them.
+    // When good stock is not enough for a paid order (stock conflict), the order is never
+    // dropped and never half filled: it keeps its pouches reserved (the customer menu and the
+    // POS cannot sell them), it is flagged as waiting for stock, and the head admin and admin
+    // are notified. It is filled automatically once new stock is added; if it cannot be filled, the
+    // head admin or admin cancels it in Order Tracking, which puts it at "Refund pending" until
+    // the refund is recorded.
+    var qrQueueRunning = false;
     function deductPaidQrOrders() {
         if (!/\/(admin|head_admin|staff)\//i.test(location.pathname || '')) return;
+        if (qrQueueRunning) return;
         var orders = readJson('kreezbyOrders', []);
         if (!Array.isArray(orders)) return;
-        orders.forEach(function (order) {
-            if (!order || order.inventoryDeducted || order.paymentStatus !== 'paid' || order.paymentMethod !== 'paymongo') return;
-            if (/cancel|return|reject/i.test(String(order.status || ''))) return;
-            var number = String(order.orderNumber || '');
-            if (!number || claimsInFlight[number]) return;
+        var queue = orders.filter(function (order) {
+            if (!order || order.inventoryDeducted || order.paymentStatus !== 'paid' || order.paymentMethod !== 'paymongo') return false;
+            if (/cancel|return|reject/i.test(String(order.status || ''))) return false;
+            return !!String(order.orderNumber || '');
+        }).sort(function (x, y) {
+            return String(x.paidAt || x.date || '').localeCompare(String(y.paidAt || y.date || ''));
+        }).map(function (order) { return String(order.orderNumber); });
+        if (!queue.length) return;
+        qrQueueRunning = true;
+        function next() {
+            if (!queue.length) { qrQueueRunning = false; return; }
+            var number = queue.shift();
+            if (claimsInFlight[number]) { next(); return; }
             claimsInFlight[number] = true;
             // The server gives each order's stock deduction to exactly one page. Pages that lose
             // the claim only mark the order as handled, so stock is never taken twice.
-            claimOrderDeduction(number, function (won) {
+            var current = readJson('kreezbyOrders', []);
+            var row0 = Array.isArray(current) ? current.filter(function (row) { return row && row.orderNumber === number; })[0] : null;
+            var lines = orderLines(row0);
+            claimOrderDeduction(number, function (won, info) {
                 delete claimsInFlight[number];
-                if (won === null) return; // server unreachable: try again on the next check
+                if (won === null) { next(); return; } // server unreachable: try again on the next check
                 var fresh = readJson('kreezbyOrders', []);
                 var target = Array.isArray(fresh) ? fresh.filter(function (row) { return row && row.orderNumber === number; })[0] : null;
-                if (!target) return;
+                if (!target) { next(); return; }
+                if (!won && info && info.short) {
+                    // The stock saved on the server is not enough for this paid order right now.
+                    markWaitingForStock(fresh, target, shortMessage(info));
+                    next();
+                    return;
+                }
                 if (won) {
-                    var lines = Object.keys(target.items || {}).map(function (key) {
-                        var item = target.items[key];
-                        return item && item.name && productId(item.name) ? { name: item.name, qty: Number(item.qty) || 0 } : null;
-                    }).filter(Boolean);
-                    var posted = postOrderStock(lines, String(target.paidAt || target.date || '').slice(0, 10));
+                    var posted = postOrderStock(lines, orderStockDate(target));
                     if (!posted.ok) {
-                        // Not taken (e.g. not enough good pouches yet): give the claim back and try
-                        // again on the next check. The order is never half taken out of stock.
+                        // Not taken (not enough good pouches yet): give the claim back so the order
+                        // is taken later. The order is never half taken out of stock.
                         releaseOrderClaim(number);
+                        markWaitingForStock(fresh, target, posted.message);
+                        next();
                         return;
                     }
                 }
                 target.inventoryDeducted = true;
+                if (target.stockShort) {
+                    delete target.stockShort;
+                    removeNotification('n-stock-short-' + number);
+                }
                 try { localStorage.setItem('kreezbyOrders', JSON.stringify(fresh)); } catch (e) { /* ignore */ }
+                next();
+            }, lines);
+        }
+        next();
+    }
+
+    function orderLines(order) {
+        return Object.keys((order && order.items) || {}).map(function (key) {
+            var item = order.items[key];
+            return item && item.name && productId(item.name) ? { name: item.name, qty: Number(item.qty) || 0 } : null;
+        }).filter(Boolean);
+    }
+
+    function removeNotification(id) {
+        try {
+            var notes = JSON.parse(localStorage.getItem('kreezbyNotifications') || '[]');
+            if (!Array.isArray(notes)) return;
+            var kept = notes.filter(function (n) { return !n || n.id !== id; });
+            if (kept.length !== notes.length) localStorage.setItem('kreezbyNotifications', JSON.stringify(kept));
+        } catch (e) { /* ignore */ }
+    }
+
+    // A paid order that cannot be filled from the good stock on hand: the order keeps its
+    // status, is flagged (stockShort), and one notification is sent to the head admin and admin.
+    function markWaitingForStock(orders, order, message) {
+        var reason = String(message || 'Not enough good pouches in stock.');
+        if (order.stockShort && order.stockShort.reason === reason) return;
+        order.stockShort = { reason: reason, at: new Date().toISOString() };
+        try { localStorage.setItem('kreezbyOrders', JSON.stringify(orders)); } catch (e) { /* ignore */ }
+        try {
+            var notes = JSON.parse(localStorage.getItem('kreezbyNotifications') || '[]');
+            if (!Array.isArray(notes)) notes = [];
+            var id = 'n-stock-short-' + order.orderNumber;
+            if (notes.some(function (n) { return n && n.id === id; })) return;
+            notes.unshift({
+                id: id,
+                title: 'Paid order waiting for stock',
+                description: 'Order ' + order.orderNumber + ' is paid but cannot be filled yet. ' + reason +
+                    ' Its pouches stay reserved and it is filled once stock is added. If it cannot be filled, cancel it in Order Tracking and record the refund.',
+                timestamp: new Date().toISOString(),
+                read: false,
+                source: 'stock',
+                audiences: ['head', 'admin']
             });
-        });
+            localStorage.setItem('kreezbyNotifications', JSON.stringify(notes));
+        } catch (e) { /* notification is optional */ }
     }
 
     // Takes every line of one order out of stock, or none of them. All lines are checked first
@@ -2221,10 +2327,54 @@
         } catch (e) { /* the claim stays; head admin can check the order in Order Tracking */ }
     }
 
-    function claimOrderDeduction(orderNumber, done) {
+    // Asks the server for the order's stock claim. lines ([{ name, qty }]) lets the server check
+    // the order against the stock saved in MongoDB (another page may have just used it).
+    // done(true) = this page takes the order out of stock; done(false) = another page already did;
+    // done(false, { short: [...] }) = not enough good stock for this order right now;
+    // done(null) = the server could not be reached.
+    function claimOrderDeduction(orderNumber, done, lines) {
         try {
             var xhr = new XMLHttpRequest();
             xhr.open('POST', '/api/stock/claim-order', true);
+            xhr.setRequestHeader('Content-Type', 'application/json');
+            xhr.timeout = 10000;
+            xhr.onload = function () {
+                if (xhr.status !== 200) { done(null); return; }
+                var body;
+                try { body = JSON.parse(xhr.responseText) || {}; } catch (e) { done(null); return; }
+                done(!!body.claimed, body);
+            };
+            xhr.onerror = xhr.ontimeout = function () { done(null); };
+            var claimLines = (lines || []).map(function (l) {
+                return { productId: productId(l && l.name), qty: Number(l && l.qty) || 0 };
+            }).filter(function (l) { return l.productId && l.qty > 0; });
+            xhr.send(JSON.stringify({ orderNumber: orderNumber, lines: claimLines }));
+        } catch (e) { done(null); }
+    }
+
+    function shortMessage(info) {
+        var list = info && Array.isArray(info.short) ? info.short : [];
+        if (!list.length) return 'Not enough good pouches in stock.';
+        return list.map(function (s) {
+            var product = productById(s.productId);
+            var name = (product && product.product_name) || s.productId;
+            return 'Not enough ' + name + ': the order needs ' + s.need + ', only ' + s.available + ' good pouches are free.';
+        }).join(' ');
+    }
+
+    // A cancelled order whose pouches were already taken out of stock gets them back once,
+    // whoever cancelled it (a customer's page cannot change the Inventory itself). The server
+    // hands each return to one page only, so the pouches are never put back twice.
+    var restoresInFlight = {};
+    function orderStockDate(order) {
+        var when = order.paymentMethod === 'paymongo' && order.paidAt ? order.paidAt : order.date;
+        return String(when || '').slice(0, 10);
+    }
+
+    function claimOrderRestore(orderNumber, done) {
+        try {
+            var xhr = new XMLHttpRequest();
+            xhr.open('POST', '/api/stock/claim-restore', true);
             xhr.setRequestHeader('Content-Type', 'application/json');
             xhr.timeout = 10000;
             xhr.onload = function () {
@@ -2236,14 +2386,62 @@
         } catch (e) { done(null); }
     }
 
+    function restoreCancelledOrders() {
+        if (!/\/(admin|head_admin|staff)\//i.test(location.pathname || '')) return;
+        var orders = readJson('kreezbyOrders', []);
+        if (!Array.isArray(orders)) return;
+        // A cancelled online order is not a sale: take it out of the POS sales history
+        // (the sales list, dashboard and reports read that history).
+        var cancelled = {};
+        orders.forEach(function (order) {
+            if (order && order.orderNumber && /cancel/i.test(String(order.status || ''))) cancelled[String(order.orderNumber)] = true;
+        });
+        var sales = readJson('kreezby_pos_sales_v1', []);
+        if (Array.isArray(sales)) {
+            var keptSales = sales.filter(function (sale) { return !(sale && sale.channel === 'Online' && cancelled[String(sale.id || '')]); });
+            if (keptSales.length !== sales.length) {
+                try { localStorage.setItem('kreezby_pos_sales_v1', JSON.stringify(keptSales)); } catch (e) { /* ignore */ }
+            }
+        }
+        orders.forEach(function (order) {
+            if (!order || !/cancel/i.test(String(order.status || ''))) return;
+            if (!(order.inventoryDeducted || order.posStockPosted) || order.stockReturned) return;
+            var number = String(order.orderNumber || '');
+            if (!number || restoresInFlight[number]) return;
+            restoresInFlight[number] = true;
+            claimOrderRestore(number, function (won) {
+                delete restoresInFlight[number];
+                if (won === null) return; // server unreachable: try again on the next check
+                var fresh = readJson('kreezbyOrders', []);
+                var target = Array.isArray(fresh) ? fresh.filter(function (row) { return row && row.orderNumber === number; })[0] : null;
+                if (!target) return;
+                if (won) {
+                    Object.keys(target.items || {}).forEach(function (key) {
+                        var item = target.items[key];
+                        if (item && item.name && productId(item.name)) undoSale(item.name, Number(item.qty) || 0, orderStockDate(target));
+                    });
+                }
+                target.inventoryDeducted = false;
+                target.posStockPosted = false;
+                target.stockReturned = true;
+                try { localStorage.setItem('kreezbyOrders', JSON.stringify(fresh)); } catch (e) { /* ignore */ }
+            });
+        });
+    }
+
+    function checkOrderStock() {
+        deductPaidQrOrders();
+        restoreCancelledOrders();
+    }
+
     function boot() {
         apply();
         // Wait for the server copy before checking, so an older local copy is never used.
-        setTimeout(deductPaidQrOrders, 5000);
+        setTimeout(checkOrderStock, 5000);
     }
     document.addEventListener('kreezby:remote-state', function (e) {
         var keys = e && e.detail && e.detail.keys;
-        if (keys && keys.indexOf('kreezbyOrders') !== -1) deductPaidQrOrders();
+        if (keys && keys.indexOf('kreezbyOrders') !== -1) checkOrderStock();
     });
 
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);

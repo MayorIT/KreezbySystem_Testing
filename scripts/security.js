@@ -30,9 +30,12 @@ const INTERNAL_WRITE_RE = new RegExp("^(" + [
   "kreezbyStaffRouteNotes", "kreezby-wholesaler-sales-v1", "kreezby-recv-receipts-v1",
   "kreezby-receive-v1", "kreezby-return-records-v1", "kreezby_production_v1",
   "kreezby_users_seed_version", "kreezbyPortalSeedVersion",
+  // Issue reports: customers and retailers send theirs through /api/issue-reports.
+  "kreezby-issue-reports-v1", "kreezbyCustomerIssueReports",
 ].join("|") + ")$");
 // Never sent to customers or retailers.
-const INTERNAL_READ_RE = /^(kreezby_login_history|kreezbyAdminRouteNotes|kreezbyHeadAdminRouteNotes|kreezbyStaffRouteNotes|kreezby_pos_sales_v1)$/;
+// Issue reports hold other people's names, contacts and order numbers: shop accounts only.
+const INTERNAL_READ_RE = /^(kreezby_login_history|kreezbyAdminRouteNotes|kreezbyHeadAdminRouteNotes|kreezbyStaffRouteNotes|kreezby_pos_sales_v1|kreezby-issue-reports-v1|kreezbyCustomerIssueReports)$/;
 
 function writeRule(key, token) {
   if (HEAD_ADMIN_KEYS.has(key)) return isHeadAdmin(token) ? "ok" : "refuse";

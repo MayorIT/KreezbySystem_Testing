@@ -95,7 +95,7 @@
                 </div>
             </form>
         </section>
-        <script src="../js/kreezby-issue-reports.js?v=20260924c"></script>
+        <script src="../js/kreezby-issue-reports.js?v=20261215iss2"></script>
         <script>
         // Date picker: no future dates.
         (function () {
@@ -114,8 +114,15 @@
             event.preventDefault();
             var form = event.target;
             var file = form.attachment && form.attachment.files && form.attachment.files[0];
-            if (window.KreezbyIssueReports) {
-                KreezbyIssueReports.add({
+            if (!window.KreezbyIssueReports) {
+                alert('The report form is still loading. Please try again.');
+                return;
+            }
+            var button = form.querySelector('button[type="submit"]');
+            if (button) button.disabled = true;
+            // The report is saved on the server for the head admin's Issue Reports; the page
+            // leaves only after the server confirms it.
+            KreezbyIssueReports.add({
                     role: role,
                     submittedBy: (form.fullName && form.fullName.value) || '',
                     contact: (form.contact && form.contact.value) || '',
@@ -125,10 +132,15 @@
                     notes: (form.notes && form.notes.value) || '',
                     attachmentName: file ? file.name : '',
                     status: 'New'
+                }, function (ok, saved) {
+                    if (button) button.disabled = false;
+                    if (!ok) {
+                        alert((saved && saved.error) || 'The report could not be sent. Please try again.');
+                        return;
+                    }
+                    alert('Issue report submitted.');
+                    window.location.href = 'retailer-portal.html';
                 });
-            }
-            alert('Issue report submitted.');
-            window.location.href = 'retailer-portal.html';
         }
         </script>
         </main>

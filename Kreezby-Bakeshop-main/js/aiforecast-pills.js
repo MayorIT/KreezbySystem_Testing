@@ -189,7 +189,7 @@
         }
         function live() { add('kreezby-sales-live-script', '../js/sales-analysis-live.js?v=20261027live'); }
         if (window.KreezbyDictionary) live();
-        else add('kreezby-dictionary-script-sa', '../js/kreezby-data-dictionary.js?v=20261027stock1', live);
+        else add('kreezby-dictionary-script-sa', '../js/kreezby-data-dictionary.js?v=20261215claim', live);
     }
 
     function ensureRetailerInsights() {

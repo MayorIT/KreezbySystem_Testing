@@ -354,9 +354,13 @@
     function stockFor(name) {
         var dict = window.KreezbyDictionary;
         if (!dict || typeof dict.productStock !== 'function') return 0;
-        // Only good pouches can be sold: expired batches waiting to be disposed of are left out.
+        // Only good pouches can be sold: expired batches waiting to be disposed of are left out,
+        // and so are pouches reserved by customer orders (paid, waiting for payment, or COD
+        // not yet taken out of stock), so a walk-in sale never takes another customer's pouches.
         var qty = typeof dict.sellableStock === 'function' ? dict.sellableStock(name) : dict.productStock(name);
-        return qty == null ? 0 : Number(qty) || 0;
+        qty = qty == null ? 0 : Number(qty) || 0;
+        var reserved = typeof dict.reservedStock === 'function' ? Number(dict.reservedStock(name)) || 0 : 0;
+        return Math.max(0, qty - reserved);
     }
 
     function heldQty(name) {
@@ -982,11 +986,16 @@
             if (!claimable) { apply(order); finish(); return; }
             if (claimsInFlight[order.id]) { finish(); return; }
             claimsInFlight[order.id] = true;
-            dict.claimOrderDeduction(order.id, function (won) {
+            var claimLines = order.lines.filter(function (line) { return knownProduct(line.name); })
+                .map(function (line) { return { name: knownProduct(line.name).name, qty: line.qty }; });
+            dict.claimOrderDeduction(order.id, function (won, info) {
                 delete claimsInFlight[order.id];
                 if (won === null) {
                     // Server not reachable: nothing is taken now; the next check tries again.
                     problem = problem || 'Could not reach the server to update stock for online orders. Trying again shortly.';
+                } else if (!won && info && info.short) {
+                    // The stock saved on the server is not enough for this order yet: it waits.
+                    problem = problem || ('Order ' + order.id + ' waits for stock: not enough good pouches are free.');
                 } else if (won) {
                     var result = apply(order);
                     if (!result.ok) dict.releaseOrderClaim(order.id);
@@ -995,7 +1004,7 @@
                     markPosted(order.store, order.id);
                 }
                 finish();
-            });
+            }, claimLines);
         });
     }
     var claimsInFlight = {};

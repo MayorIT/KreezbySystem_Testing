@@ -96,13 +96,15 @@
         if (!Array.isArray(orders)) return map;
         var now = Date.now();
         orders.forEach(function (order) {
-            if (!order || order.inventoryDeducted) return;
-            if (/cancel|return|reject|fail|expire|refund/i.test(String(order.status || ''))) return;
+            if (!order || order.inventoryDeducted || order.posStockPosted) return;
+            if (/cancel|return|reject|fail|expire|refund|review/i.test(String(order.status || ''))) return;
             // Paid orders hold their pouches until they are deducted. A QR Ph order waiting for
             // payment also holds them while its QR code can still be paid (30 minutes), so two
             // customers cannot pay for the same last pouches.
             var waiting = order.paymentStatus === 'awaiting_payment' && (now - Date.parse(order.date || 0)) < 30 * 60 * 1000;
-            if (order.paymentStatus !== 'paid' && !waiting) return;
+            // Cash-on-delivery orders hold their pouches until the shop takes them out of stock.
+            var cod = /^(cod|cash|cash_on_delivery|cashondelivery)$/i.test(String(order.paymentMethod || order.payment || ''));
+            if (order.paymentStatus !== 'paid' && !waiting && !cod) return;
             Object.keys(order.items || {}).forEach(function (key) {
                 var item = order.items[key];
                 var id = item && productId(item.name);
@@ -123,12 +125,38 @@
         return map;
     }
 
+    // Pouches held by every customer's orders (totals only, from the server): a customer's page
+    // can see only its own orders, so other customers' reserved pouches come from here.
+    var serverReserved = null;
+    function loadServerReserved() {
+        try {
+            var xhr = new XMLHttpRequest();
+            xhr.open('GET', '/api/stock/reserved?t=' + Date.now(), true);
+            xhr.timeout = 10000;
+            xhr.onload = function () {
+                if (xhr.status !== 200) return;
+                try {
+                    var body = JSON.parse(xhr.responseText) || {};
+                    var map = {};
+                    Object.keys(body.byName || {}).forEach(function (name) {
+                        var id = productId(name);
+                        if (id) map[id] = (map[id] || 0) + (Number(body.byName[name]) || 0);
+                    });
+                    var changed = JSON.stringify(map) !== JSON.stringify(serverReserved);
+                    serverReserved = map;
+                    if (changed) queueRefresh();
+                } catch (e) { /* keep the last list */ }
+            };
+            xhr.send();
+        } catch (e) { /* keep the last list */ }
+    }
+
     /** Pouches a customer can still buy: on hand minus expired pouches minus orders holding stock. */
     function available(name) {
         var id = productId(name);
         if (!id) return 0;
         var onHand = Number(stockMap()[id]) || 0;
-        var reserved = reservedMap()[id] || 0;
+        var reserved = Math.max(reservedMap()[id] || 0, (serverReserved && serverReserved[id]) || 0);
         return Math.max(0, onHand - (expiredMap()[id] || 0) - reserved);
     }
 
@@ -353,8 +381,10 @@
 
     document.addEventListener('kreezby:remote-state', function (e) {
         var keys = e && e.detail && e.detail.keys;
-        if (!keys || keys.indexOf(DICT_KEY) !== -1 || keys.indexOf('kreezbyOrders') !== -1) queueRefresh();
+        if (!keys || keys.indexOf(DICT_KEY) !== -1 || keys.indexOf('kreezbyOrders') !== -1) { loadServerReserved(); queueRefresh(); }
     });
+    loadServerReserved();
+    setInterval(loadServerReserved, 15000);
     window.addEventListener('storage', function (e) {
         if (!e || e.key === DICT_KEY || e.key === 'kreezbyOrders' || e.key === CART_KEY) queueRefresh();
     });
