@@ -4,24 +4,25 @@
  */
 (function () {
     'use strict';
+    function freshImg(u) { u = String(u || ''); return /flavors\/[^?]+\.jpg$/.test(u) ? u + '?v=20261216' : u; }
 
     if (document.getElementById('favorites-modal')) return;
 
     var STORAGE_KEY = 'kreezbyCustomerFavoritesV1';
     var CART_KEY = 'kreezbyCart';
     var CATALOG = [
-        { id: 'flavor-choc', name: 'Chocolate Crinkles', variant: 'Pouch (10 Pcs)', cost: 165, img: 'flavors/crinkle-chocolate.jpg' },
-        { id: 'flavor-almond', name: 'Choco-Almond Crinkles', variant: 'Pouch (10 Pcs)', cost: 165, img: 'flavors/choco-almond-crinkles.jpg' },
-        { id: 'flavor-cashew', name: 'Choco-Cashew Crinkles', variant: 'Pouch (10 Pcs)', cost: 165, img: 'flavors/choco-cashew-crinkles.jpg' },
-        { id: 'flavor-straw', name: 'Strawberry Crinkles', variant: 'Pouch (10 Pcs)', cost: 165, img: 'flavors/strawberry-crinkles.jpg' },
-        { id: 'flavor-velvet', name: 'Red Velvet Crinkles', variant: 'Pouch (10 Pcs)', cost: 165, img: 'flavors/red-velvet-crinkles.jpg' },
-        { id: 'flavor-lemon', name: 'Lemon Crinkles', variant: 'Pouch (10 Pcs)', cost: 165, img: 'flavors/lemon-crinkles.jpg' },
-        { id: 'flavor-melon', name: 'Melon Crinkles', variant: 'Pouch (10 Pcs)', cost: 165, img: 'flavors/melon-crinkles.jpg' },
-        { id: 'flavor-pandan', name: 'Pandan Crinkles', variant: 'Pouch (10 Pcs)', cost: 165, img: 'flavors/pandan-crinkles.jpg' },
-        { id: 'flavor-ube', name: 'Ube Crinkles', variant: 'Pouch (10 Pcs)', cost: 165, img: 'flavors/ube-crinkles.jpg' },
-        { id: 'flavor-assorted', name: 'Assorted Crinkles', variant: 'Pouch (10 Pcs)', cost: 165, img: 'flavors/assorted-crinkles.jpg' },
-        { id: 'flavor-mango', name: 'Mango Crinkles', variant: 'Pouch (10 Pcs)', cost: 165, img: 'flavors/mango-crinkles.jpg' },
-        { id: 'flavor-butternut', name: 'Choco Butternut Crinkles', variant: 'Pouch (10 Pcs)', cost: 200, img: 'flavors/crinkle-choco-butternut.jpg' }
+        { id: 'flavor-choc', name: 'Chocolate Crinkles', variant: 'Pouch (10 Pcs)', cost: 165, img: 'flavors/crinkle-chocolate.jpg?v=20261216' },
+        { id: 'flavor-almond', name: 'Choco-Almond Crinkles', variant: 'Pouch (10 Pcs)', cost: 165, img: 'flavors/choco-almond-crinkles.jpg?v=20261216' },
+        { id: 'flavor-cashew', name: 'Choco-Cashew Crinkles', variant: 'Pouch (10 Pcs)', cost: 165, img: 'flavors/choco-cashew-crinkles.jpg?v=20261216' },
+        { id: 'flavor-straw', name: 'Strawberry Crinkles', variant: 'Pouch (10 Pcs)', cost: 165, img: 'flavors/strawberry-crinkles.jpg?v=20261216' },
+        { id: 'flavor-velvet', name: 'Red Velvet Crinkles', variant: 'Pouch (10 Pcs)', cost: 165, img: 'flavors/red-velvet-crinkles.jpg?v=20261216' },
+        { id: 'flavor-lemon', name: 'Lemon Crinkles', variant: 'Pouch (10 Pcs)', cost: 165, img: 'flavors/lemon-crinkles.jpg?v=20261216' },
+        { id: 'flavor-melon', name: 'Melon Crinkles', variant: 'Pouch (10 Pcs)', cost: 165, img: 'flavors/melon-crinkles.jpg?v=20261216' },
+        { id: 'flavor-pandan', name: 'Pandan Crinkles', variant: 'Pouch (10 Pcs)', cost: 165, img: 'flavors/pandan-crinkles.jpg?v=20261216' },
+        { id: 'flavor-ube', name: 'Ube Crinkles', variant: 'Pouch (10 Pcs)', cost: 165, img: 'flavors/ube-crinkles.jpg?v=20261216' },
+        { id: 'flavor-assorted', name: 'Assorted Crinkles', variant: 'Pouch (10 Pcs)', cost: 165, img: 'flavors/assorted-crinkles.jpg?v=20261216' },
+        { id: 'flavor-mango', name: 'Mango Crinkles', variant: 'Pouch (10 Pcs)', cost: 165, img: 'flavors/mango-crinkles.jpg?v=20261216' },
+        { id: 'flavor-butternut', name: 'Choco Butternut Crinkles', variant: 'Pouch (10 Pcs)', cost: 200, img: 'flavors/crinkle-choco-butternut.jpg?v=20261216' }
     ];
 
     function readJson(key, fallback) {
@@ -90,7 +91,7 @@
         }
         feed.innerHTML = products.map(function (product) {
             return '<article class="favorites-popup__card">' +
-                '<img src="' + product.img + '" alt="' + product.name + '">' +
+                '<img src="' + freshImg(product.img) + '" alt="' + product.name + '">' +
                 '<div>' +
                     '<div class="favorites-popup__meta"><span>Saved pick</span><strong>₱' + product.cost.toFixed(2) + '</strong></div>' +
                     '<h3>' + product.name + '</h3>' +
@@ -246,7 +247,7 @@
                 return order.items[id] || {};
             }) : [];
             var first = items[0] || {};
-            var image = first.img ? '<img src="' + escapeHtml(first.img) + '" alt="' + escapeHtml(first.name || 'Order item') + '">' : '';
+            var image = first.img ? '<img src="' + escapeHtml(freshImg(first.img)) + '" alt="' + escapeHtml(first.name || 'Order item') + '">' : '';
             var names = items.map(function (item) { return item.name; }).filter(Boolean);
             var label = names.length > 1 ? names[0] + ' +' + (names.length - 1) + ' more' : (names[0] || '');
             return '<article class="favorites-popup__card" role="button" tabindex="0" style="cursor:pointer;" data-popup-order="' + escapeHtml(order.orderNumber || '') + '" aria-label="View details of ' + escapeHtml(order.orderNumber || 'this order') + '">' + image +
@@ -332,7 +333,7 @@
         var cards = items.map(function (item) {
             count += item.qty;
             total += item.cost * item.qty;
-            var image = item.img ? '<img src="' + item.img + '" alt="' + item.name + '">' : '';
+            var image = item.img ? '<img src="' + freshImg(item.img) + '" alt="' + item.name + '">' : '';
             var id = escapeHtml(item.id);
             return '<article class="favorites-popup__card" data-cart-line="' + id + '">' + image +
                 '<div>' +

@@ -11,28 +11,28 @@
             titleLine1: 'Chocolate',
             titleLine2: 'Crinkles',
             desc: 'The classic pouch. Soft, dark, and the one people come back for.',
-            img: 'flavors/crinkle-chocolate.jpg'
+            img: 'flavors/crinkle-chocolate.jpg?v=20261216'
         },
         {
             tag: '#Specialty',
             titleLine1: 'Choco Butternut',
             titleLine2: 'Crinkles',
             desc: 'The specialty pouch. Chocolate butternut, packed to share.',
-            img: 'flavors/crinkle-choco-butternut.jpg'
+            img: 'flavors/crinkle-choco-butternut.jpg?v=20261216'
         },
         {
             tag: '#Classic',
             titleLine1: 'Red Velvet',
             titleLine2: 'Crinkles',
             desc: 'Deep cocoa red, powdered and baked fresh.',
-            img: 'flavors/red-velvet-crinkles.jpg'
+            img: 'flavors/red-velvet-crinkles.jpg?v=20261216'
         },
         {
             tag: '#Favorite',
             titleLine1: 'Ube',
             titleLine2: 'Crinkles',
             desc: 'Purple yam, soft and sweet. A best seller through and through.',
-            img: 'flavors/ube-crinkles.jpg'
+            img: 'flavors/ube-crinkles.jpg?v=20261216'
         }
     ];
 

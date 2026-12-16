@@ -7,7 +7,7 @@
    - Shop data (/api/...) is never cached: stock, orders and sales always come live from the server.
    - Offline with no saved copy of a page: offline.html explains that a connection is needed.
    - Clicking a system notification only brings the open Kreezby window to the front. */
-var CACHE = 'kreezby-app-v2'; // v2: clears old cached flavor pictures
+var CACHE = 'kreezby-app-v3'; // v3: clears old cached flavor pictures
 var CORE = ['offline.html', 'manifest.webmanifest', 'assets/logo/icon-192.png', 'assets/logo/icon-512.png'];
 
 self.addEventListener('install', function (event) {
@@ -31,7 +31,7 @@ self.addEventListener('fetch', function (event) {
     var isImage = req.destination === 'image' || /\.(png|jpe?g|gif|webp|svg|ico)$/i.test(url.pathname);
     if (isImage) {
         event.respondWith(caches.match(req).then(function (hit) {
-            var fresh = fetch(req).then(function (res) {
+            var fresh = fetch(req, { cache: 'no-cache' }).then(function (res) {
                 if (res && res.ok) { var copy = res.clone(); caches.open(CACHE).then(function (c) { c.put(req, copy); }); }
                 return res;
             });

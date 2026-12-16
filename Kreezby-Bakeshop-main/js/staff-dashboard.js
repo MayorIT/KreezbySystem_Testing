@@ -2,12 +2,12 @@
     'use strict';
 
     var PRODUCTS = [
-        { id:'CRK-CHO-P', name:'Chocolate Crinkles', price:165, category:'pouch', photo:'chocolate-crinkles.jpg', stock:120 },
-        { id:'CRK-ALM-P', name:'Choco-Almond Crinkles', price:165, category:'pouch', photo:'choco-almond-crinkles.jpg', stock:85 },
-        { id:'CRK-LEM-P', name:'Lemon Crinkles', price:165, category:'pouch', photo:'lemon-crinkles.jpg', stock:62 },
-        { id:'CRK-BUT-J', name:'Choco Butternut Crinkles', price:200, category:'cookie', photo:'choco-butternut-crinkles.jpg', stock:45 },
-        { id:'CRK-MNG-J', name:'Mango Crinkles', price:165, category:'cookie', photo:'mango-crinkles.jpg', stock:42 },
-        { id:'CRK-UBE-P', name:'Ube Crinkles', price:165, category:'other', photo:'ube-crinkles.jpg', stock:52 }
+        { id:'CRK-CHO-P', name:'Chocolate Crinkles', price:165, category:'pouch', photo:'chocolate-crinkles.jpg?v=20261216', stock:120 },
+        { id:'CRK-ALM-P', name:'Choco-Almond Crinkles', price:165, category:'pouch', photo:'choco-almond-crinkles.jpg?v=20261216', stock:85 },
+        { id:'CRK-LEM-P', name:'Lemon Crinkles', price:165, category:'pouch', photo:'lemon-crinkles.jpg?v=20261216', stock:62 },
+        { id:'CRK-BUT-J', name:'Choco Butternut Crinkles', price:200, category:'cookie', photo:'choco-butternut-crinkles.jpg?v=20261216', stock:45 },
+        { id:'CRK-MNG-J', name:'Mango Crinkles', price:165, category:'cookie', photo:'mango-crinkles.jpg?v=20261216', stock:42 },
+        { id:'CRK-UBE-P', name:'Ube Crinkles', price:165, category:'other', photo:'ube-crinkles.jpg?v=20261216', stock:52 }
     ];
     var cart = {};
 

@@ -13,18 +13,18 @@
     var SALES_KEY = 'kreezby_pos_sales_v1';
     // Every flavor Kreezby makes. The POS grid below shows the ones that are active in the database.
     var ALL_PRODUCTS = [
-        { code: 'CRK-CHO-P', name: 'Chocolate Crinkles', price: 165, photo: 'crinkle-chocolate.jpg' },
-        { code: 'CRK-ALM-P', name: 'Choco-Almond Crinkles', price: 165, photo: 'choco-almond-crinkles.jpg' },
-        { code: 'CRK-CSH-P', name: 'Choco-Cashew Crinkles', price: 165, photo: 'choco-cashew-crinkles.jpg' },
-        { code: 'CRK-STR-P', name: 'Strawberry Crinkles', price: 165, photo: 'strawberry-crinkles.jpg' },
-        { code: 'CRK-RV-P', name: 'Red Velvet Crinkles', price: 165, photo: 'red-velvet-crinkles.jpg' },
-        { code: 'CRK-LEM-P', name: 'Lemon Crinkles', price: 165, photo: 'lemon-crinkles.jpg' },
-        { code: 'CRK-MEL-P', name: 'Melon Crinkles', price: 165, photo: 'melon-crinkles.jpg' },
-        { code: 'CRK-PAN-P', name: 'Pandan Crinkles', price: 165, photo: 'pandan-crinkles.jpg' },
-        { code: 'CRK-UBE-P', name: 'Ube Crinkles', price: 165, photo: 'ube-crinkles.jpg' },
-        { code: 'CRK-MNG-J', name: 'Mango Crinkles', price: 165, photo: 'mango-crinkles.jpg' },
-        { code: 'CRK-BUT-J', name: 'Choco Butternut Crinkles', price: 200, photo: 'crinkle-choco-butternut.jpg' },
-        { code: 'CRK-AST-P', name: 'Assorted Crinkles', price: 165, photo: 'assorted-crinkles.jpg' }
+        { code: 'CRK-CHO-P', name: 'Chocolate Crinkles', price: 165, photo: 'crinkle-chocolate.jpg?v=20261216' },
+        { code: 'CRK-ALM-P', name: 'Choco-Almond Crinkles', price: 165, photo: 'choco-almond-crinkles.jpg?v=20261216' },
+        { code: 'CRK-CSH-P', name: 'Choco-Cashew Crinkles', price: 165, photo: 'choco-cashew-crinkles.jpg?v=20261216' },
+        { code: 'CRK-STR-P', name: 'Strawberry Crinkles', price: 165, photo: 'strawberry-crinkles.jpg?v=20261216' },
+        { code: 'CRK-RV-P', name: 'Red Velvet Crinkles', price: 165, photo: 'red-velvet-crinkles.jpg?v=20261216' },
+        { code: 'CRK-LEM-P', name: 'Lemon Crinkles', price: 165, photo: 'lemon-crinkles.jpg?v=20261216' },
+        { code: 'CRK-MEL-P', name: 'Melon Crinkles', price: 165, photo: 'melon-crinkles.jpg?v=20261216' },
+        { code: 'CRK-PAN-P', name: 'Pandan Crinkles', price: 165, photo: 'pandan-crinkles.jpg?v=20261216' },
+        { code: 'CRK-UBE-P', name: 'Ube Crinkles', price: 165, photo: 'ube-crinkles.jpg?v=20261216' },
+        { code: 'CRK-MNG-J', name: 'Mango Crinkles', price: 165, photo: 'mango-crinkles.jpg?v=20261216' },
+        { code: 'CRK-BUT-J', name: 'Choco Butternut Crinkles', price: 200, photo: 'crinkle-choco-butternut.jpg?v=20261216' },
+        { code: 'CRK-AST-P', name: 'Assorted Crinkles', price: 165, photo: 'assorted-crinkles.jpg?v=20261216' }
     ];
     var CORE_CODES = ['CRK-CHO-P', 'CRK-ALM-P', 'CRK-LEM-P', 'CRK-BUT-J', 'CRK-MNG-J', 'CRK-UBE-P'];
     var PRODUCTS = ALL_PRODUCTS.filter(function (item) { return CORE_CODES.indexOf(item.code) >= 0; });
@@ -51,7 +51,7 @@
             if (!extra || !extra.product_id || !extra.product_name) return;
             if (ALL_PRODUCTS.some(function (item) { return item.code === extra.product_id; })) return;
             if (hidden[plainName(extra.product_name)]) return;
-            next.push({ code: extra.product_id, name: extra.product_name, price: Number(extra.price) || 165, photo: 'assorted-crinkles.jpg' });
+            next.push({ code: extra.product_id, name: extra.product_name, price: Number(extra.price) || 165, photo: 'assorted-crinkles.jpg?v=20261216' });
         });
         next.forEach(function (item) {
             var custom = Number(prices[item.code]);

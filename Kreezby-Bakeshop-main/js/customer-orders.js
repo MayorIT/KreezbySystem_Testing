@@ -148,33 +148,33 @@
     }
 
     var PRODUCT_IMAGES_BY_ID = {
-        'flavor-choc': 'flavors/chocolate-crinkles.jpg',
-        'flavor-almond': 'flavors/choco-almond-crinkles.jpg',
-        'flavor-cashew': 'flavors/choco-cashew-crinkles.jpg',
-        'flavor-straw': 'flavors/strawberry-crinkles.jpg',
-        'flavor-velvet': 'flavors/red-velvet-crinkles.jpg',
-        'flavor-lemon': 'flavors/lemon-crinkles.jpg',
-        'flavor-melon': 'flavors/melon-crinkles.jpg',
-        'flavor-pandan': 'flavors/pandan-crinkles.jpg',
-        'flavor-ube': 'flavors/ube-crinkles.jpg',
-        'flavor-assorted': 'flavors/assorted-crinkles.jpg',
-        'flavor-mango': 'flavors/mango-crinkles.jpg',
-        'flavor-butternut': 'flavors/choco-butternut-crinkles.jpg'
+        'flavor-choc': 'flavors/chocolate-crinkles.jpg?v=20261216',
+        'flavor-almond': 'flavors/choco-almond-crinkles.jpg?v=20261216',
+        'flavor-cashew': 'flavors/choco-cashew-crinkles.jpg?v=20261216',
+        'flavor-straw': 'flavors/strawberry-crinkles.jpg?v=20261216',
+        'flavor-velvet': 'flavors/red-velvet-crinkles.jpg?v=20261216',
+        'flavor-lemon': 'flavors/lemon-crinkles.jpg?v=20261216',
+        'flavor-melon': 'flavors/melon-crinkles.jpg?v=20261216',
+        'flavor-pandan': 'flavors/pandan-crinkles.jpg?v=20261216',
+        'flavor-ube': 'flavors/ube-crinkles.jpg?v=20261216',
+        'flavor-assorted': 'flavors/assorted-crinkles.jpg?v=20261216',
+        'flavor-mango': 'flavors/mango-crinkles.jpg?v=20261216',
+        'flavor-butternut': 'flavors/choco-butternut-crinkles.jpg?v=20261216'
     };
 
     var PRODUCT_IMAGES_BY_NAME = {
-        'Chocolate Crinkles': 'flavors/chocolate-crinkles.jpg',
-        'Choco-Almond Crinkles': 'flavors/choco-almond-crinkles.jpg',
-        'Choco-Cashew Crinkles': 'flavors/choco-cashew-crinkles.jpg',
-        'Strawberry Crinkles': 'flavors/strawberry-crinkles.jpg',
-        'Red Velvet Crinkles': 'flavors/red-velvet-crinkles.jpg',
-        'Lemon Crinkles': 'flavors/lemon-crinkles.jpg',
-        'Melon Crinkles': 'flavors/melon-crinkles.jpg',
-        'Pandan Crinkles': 'flavors/pandan-crinkles.jpg',
-        'Ube Crinkles': 'flavors/ube-crinkles.jpg',
-        'Assorted Crinkles': 'flavors/assorted-crinkles.jpg',
-        'Mango Crinkles': 'flavors/mango-crinkles.jpg',
-        'Choco Butternut Crinkles': 'flavors/choco-butternut-crinkles.jpg'
+        'Chocolate Crinkles': 'flavors/chocolate-crinkles.jpg?v=20261216',
+        'Choco-Almond Crinkles': 'flavors/choco-almond-crinkles.jpg?v=20261216',
+        'Choco-Cashew Crinkles': 'flavors/choco-cashew-crinkles.jpg?v=20261216',
+        'Strawberry Crinkles': 'flavors/strawberry-crinkles.jpg?v=20261216',
+        'Red Velvet Crinkles': 'flavors/red-velvet-crinkles.jpg?v=20261216',
+        'Lemon Crinkles': 'flavors/lemon-crinkles.jpg?v=20261216',
+        'Melon Crinkles': 'flavors/melon-crinkles.jpg?v=20261216',
+        'Pandan Crinkles': 'flavors/pandan-crinkles.jpg?v=20261216',
+        'Ube Crinkles': 'flavors/ube-crinkles.jpg?v=20261216',
+        'Assorted Crinkles': 'flavors/assorted-crinkles.jpg?v=20261216',
+        'Mango Crinkles': 'flavors/mango-crinkles.jpg?v=20261216',
+        'Choco Butternut Crinkles': 'flavors/choco-butternut-crinkles.jpg?v=20261216'
     };
 
     function imgFallback(name) {
@@ -185,7 +185,7 @@
     }
 
     function resolveItemImage(itemId, item) {
-        if (item && item.img) return item.img;
+        if (item && item.img) return /flavors\/[^?]+\.jpg$/.test(item.img) ? item.img + '?v=20261216' : item.img;
         if (itemId && PRODUCT_IMAGES_BY_ID[itemId]) return PRODUCT_IMAGES_BY_ID[itemId];
         if (item && item.name && PRODUCT_IMAGES_BY_NAME[item.name]) return PRODUCT_IMAGES_BY_NAME[item.name];
         return imgFallback(item && item.name);
